@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">我来帮你打卡</string>
+    <string name="accessibility_service_label">我来帮你打卡无障碍服务</string>
+    <string name="accessibility_service_description">用于在工作日上午和下班时间自动查找桌面“中资安全助手”快捷方式并点击打卡按钮，不收集任何个人数据。</string>
+    <string name="widget_description">展示今日计划打卡时间、实际打卡结果与守护总开关</string>
+</resources>

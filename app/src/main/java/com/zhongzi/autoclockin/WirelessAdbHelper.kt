@@ -1,0 +1,197 @@
+package com.zhongzi.autoclockin
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import com.trinadhthatakula.wadb.Wadb
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+object WirelessAdbHelper {
+
+    const val IDENTITY_NAME = "zhongzi_autoclockin"
+    const val DISPLAY_NAME = "我来帮你打卡"
+
+    fun isWirelessAdbSupported(): Boolean {
+        return try {
+            Wadb.isSupported()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun hasWriteSecureSettings(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_SECURE_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun ensureAccessibilityEnabled(context: Context, forceToggle: Boolean = false): Boolean {
+        if (!hasWriteSecureSettings(context)) return false
+        return try {
+            val resolver = context.contentResolver
+            val serviceId = "${context.packageName}/${ClockInAccessibilityService::class.java.name}"
+            val current = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            val list = current.split(":").filter { it.isNotBlank() }.toMutableList()
+
+            if (list.contains(serviceId) && (forceToggle || ClockInAccessibilityService.instance == null)) {
+                val without = list.filter { it != serviceId }.joinToString(":")
+                Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, without)
+                Thread.sleep(120)
+            }
+
+            if (!list.contains(serviceId)) {
+                list.add(serviceId)
+            }
+            Settings.Secure.putString(
+                resolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                list.joinToString(":")
+            )
+            Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            ConfigManager(context).appendLog("INFO", "已通过 WRITE_SECURE_SETTINGS 自动拉起无障碍服务")
+            true
+        } catch (e: Exception) {
+            ConfigManager(context).appendLog("WARN", "自拉起无障碍失败: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * 获取当前存活的无障碍服务；若已被系统断开，则通过 WRITE_SECURE_SETTINGS 瞬间重拉并等待新实例连接
+     */
+    suspend fun getFreshAccessibilityService(
+        context: Context,
+        forceReenable: Boolean = false
+    ): ClockInAccessibilityService? {
+        val current = ClockInAccessibilityService.instance
+        if (!forceReenable && current != null && current.isAlive()) {
+            return current
+        }
+        if (hasWriteSecureSettings(context)) {
+            if (forceReenable || current == null || !current.isAlive()) {
+                ClockInAccessibilityService.instance = null
+                ensureAccessibilityEnabled(context, forceToggle = true)
+                for (i in 0 until 24) {
+                    delay(100)
+                    val fresh = ClockInAccessibilityService.instance
+                    if (fresh != null) {
+                        delay(60)
+                        return fresh
+                    }
+                }
+            }
+        }
+        return ClockInAccessibilityService.instance
+    }
+
+    /**
+     * 通过 mDNS 自动发现当前无线调试连接端口（主线程注册，最多等待 timeoutMs）
+     */
+    suspend fun discoverConnectionPortOnce(context: Context, timeoutMs: Long = 12000L): Int? {
+        val deferred = CompletableDeferred<Int?>()
+        val mainHandler = Handler(Looper.getMainLooper())
+        var closeSession: (() -> Unit)? = null
+
+        mainHandler.post {
+            try {
+                val s = Wadb.discoverConnectionPort(
+                    context.applicationContext,
+                    { port ->
+                        if (port != null && !deferred.isCompleted) {
+                            deferred.complete(port)
+                        }
+                    },
+                    { err ->
+                        ConfigManager(context).appendLog("WARN", "发现连接端口异常: $err")
+                    }
+                )
+                closeSession = { s.close() }
+            } catch (e: Exception) {
+                if (!deferred.isCompleted) deferred.complete(null)
+            }
+        }
+
+        val port = withTimeoutOrNull(timeoutMs) { deferred.await() }
+        mainHandler.post {
+            try {
+                closeSession?.invoke()
+            } catch (_: Exception) {}
+        }
+        return port
+    }
+
+    /**
+     * 完整执行：无线调试配对 -> 自动发现连接端口 -> 本地 ADB 执行 pm grant WRITE_SECURE_SETTINGS -> 拉起无障碍
+     */
+    suspend fun pairAndGrantPermanentPermission(
+        context: Context,
+        pairingPort: Int,
+        pairingCode: String
+    ): Pair<Boolean, String> {
+        val cm = ConfigManager(context)
+        if (!isWirelessAdbSupported()) {
+            return false to "当前系统低于 Android 12，不支持本机免电脑无线调试配对，请使用电脑 USB 执行授权命令。"
+        }
+        val cleanCode = pairingCode.trim()
+        if (pairingPort !in 1..65535 || cleanCode.length != 6) {
+            return false to "配对端口或 6 位配对码格式不正确"
+        }
+
+        return try {
+            cm.appendLog("INFO", "开始无线调试配对 (端口 $pairingPort)...")
+            Wadb.pair(
+                port = pairingPort,
+                pairingCode = cleanCode,
+                identityName = IDENTITY_NAME,
+                displayName = DISPLAY_NAME
+            )
+            cm.appendLog("INFO", "无线调试配对成功，正在自动发现调试连接端口...")
+
+            delay(800)
+            val connPort = discoverConnectionPortOnce(context, 12000L)
+                ?: return false to "配对已成功，但未发现无线调试连接端口，请确认「无线调试」开关保持开启后重试。"
+
+            cm.appendLog("INFO", "已发现调试端口 $connPort，正在执行永久自拉起授权...")
+            val cmd = "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
+            var outText = ""
+            Wadb.connect(connPort, identityName = IDENTITY_NAME).use { session ->
+                val res = session.shell(cmd)
+                outText = "${res.stdout} ${res.stderr}".trim()
+                cm.appendLog("INFO", "授权命令退出码=${res.exitCode} 输出=$outText")
+            }
+
+            if (hasWriteSecureSettings(context)) {
+                ensureAccessibilityEnabled(context, forceToggle = true)
+                true to "永久授权成功！重启手机后依然有效，现在可以关闭「无线调试」开关了。"
+            } else {
+                false to "授权命令已执行但权限未生效 ($outText)，请检查手机是否开启了“禁止权限监控”。"
+            }
+        } catch (e: Exception) {
+            val err = e.message ?: e.javaClass.simpleName
+            cm.appendLog("ERROR", "内置无线调试授权失败: $err")
+            false to "配对或授权失败：$err（请确认配对码未过期且手机已连接 Wi-Fi）"
+        }
+    }
+
+    fun pairAndGrantAsync(
+        context: Context,
+        pairingPort: Int,
+        pairingCode: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val (ok, msg) = pairAndGrantPermanentPermission(context.applicationContext, pairingPort, pairingCode)
+            onResult(ok, msg)
+        }
+    }
+}
