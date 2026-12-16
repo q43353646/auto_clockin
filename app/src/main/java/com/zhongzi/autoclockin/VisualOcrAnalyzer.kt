@@ -50,7 +50,7 @@ data class OcrPageState(
     fun isSideClockedIn(mode: String): Boolean {
         val zone = if (mode == "morning") leftBoxText else rightBoxText
         if (zone.isBlank()) return false
-        if (zone.contains("正常打卡") || zone.contains("已打卡") || zone.contains("外勤")) {
+        if (zone.contains("正常打卡") || zone.contains("已打卡") || zone.contains("外勤") || zone.contains("迟到") || zone.contains("早退")) {
             return true
         }
         if (zone.contains("未打卡")) return false

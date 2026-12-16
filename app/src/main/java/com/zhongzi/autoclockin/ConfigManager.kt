@@ -12,9 +12,9 @@ import java.util.Locale
 
 data class AppConfig(
     val enabled: Boolean = true,
-    val morningTime: String = "08:45",
-    val eveningTime: String = "18:05",
-    val jitterMinutes: Int = 5,
+    val morningTime: String = "08:55",
+    val eveningTime: String = "18:00",
+    val jitterMinutes: Int = 0,
     val wifiSsids: String = "",
     val pinCode: String = "",
     val miniProgramName: String = "中资安全助手",
@@ -71,9 +71,9 @@ class ConfigManager(private val context: Context) {
     fun getConfig(): AppConfig {
         return AppConfig(
             enabled = prefs.getBoolean("enabled", true),
-            morningTime = prefs.getString("morningTime", "08:45") ?: "08:45",
-            eveningTime = prefs.getString("eveningTime", "18:05") ?: "18:05",
-            jitterMinutes = prefs.getInt("jitterMinutes", 5),
+            morningTime = prefs.getString("morningTime", "08:55") ?: "08:55",
+            eveningTime = prefs.getString("eveningTime", "18:00") ?: "18:00",
+            jitterMinutes = prefs.getInt("jitterMinutes", 0),
             wifiSsids = prefs.getString("wifiSsids", "") ?: "",
             pinCode = securePrefs.getString("pinCode", "") ?: "",
             miniProgramName = prefs.getString("miniProgramName", "中资安全助手") ?: "中资安全助手",

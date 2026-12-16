@@ -498,11 +498,14 @@ object ClockInExecutor {
                     val fgPkg = scanSvc?.getForegroundPackageName() ?: ""
                     syncBothSidesFromOcr(context, cm, ocr)
 
-                    // 自动打卡时若 OCR 发现已经手动打过卡，立刻跳过点击并走“已手动打卡”通知通道
-                    if (!isManualTest && ocr != null && ocr.isOnClockInPage() && ocr.isSideClockedIn(mode)) {
-                        val clockTime = ocr.extractClockInTime(mode)
+                    // 无论定时还是手动测试：确认在打卡页后，OCR 文字或蓝色打卡标签任一命中即判已打卡，立刻跳过点击
+                    val hitByOcr = ocr != null && ocr.isOnClockInPage() && ocr.isSideClockedIn(mode)
+                    val hitByBadge = ocr != null && ocr.isOnClockInPage() && VisualOcrAnalyzer.hasNormalBadgeBlue(bmp, mode)
+                    if (hitByOcr || hitByBadge) {
+                        val clockTime = ocr?.extractClockInTime(mode)
                         val timeHint = if (clockTime != null) "（打卡时间 $clockTime）" else ""
-                        cm.appendLog("INFO", "第${round}次扫描：OCR 发现${sideName}已有打卡记录$timeHint，跳过重复点击")
+                        val hitSource = if (hitByOcr) "OCR" else "蓝色打卡标签"
+                        cm.appendLog("INFO", "第${round}次扫描：${hitSource} 发现${sideName}已有打卡记录$timeHint，跳过重复点击")
                         return RunOutcome.ALREADY_CLOCKED_IN to "检测到今日${label}已手动完成$timeHint，已跳过重复操作"
                     }
 
@@ -856,7 +859,16 @@ object ClockInExecutor {
                         onComplete?.invoke(true, msg)
                     }
                     RunOutcome.FAILED -> {
-                        recordClockInStatus(appCtx, cm, mode, today, "FAILED", "", "")
+                        val existingStatus = if (mode == "morning") {
+                            if (latestCfg.lastMorningRecordDate == today) latestCfg.lastMorningStatus else ""
+                        } else {
+                            if (latestCfg.lastEveningRecordDate == today) latestCfg.lastEveningStatus else ""
+                        }
+                        if (existingStatus != "SUCCESS") {
+                            recordClockInStatus(appCtx, cm, mode, today, "FAILED", "", "")
+                        } else {
+                            cm.appendLog("INFO", "今日${modeLabel}已有成功记录，本次异常失败不覆盖小组件状态")
+                        }
                         cm.appendLog("ERROR", "未成功: $msg")
                         sendResultNotification(appCtx, "${modeLabel}失败 ($now)", msg)
                         if (!isManualTest) launchFallbackAlarm(appCtx, cm, modeLabel, msg)

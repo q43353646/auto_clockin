@@ -48,7 +48,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="v2.3.5 · 插画4×2与手动自动标记版"
+                        android:text="v2.3.6 · 双保险防重打与默认时间优化"
                         android:textColor="#BFDBFE"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -489,7 +489,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="08:45"
+                            android:text="08:55"
                             android:textColor="#1E3A8A"
                             android:textSize="20sp"
                             android:textStyle="bold" />
@@ -517,7 +517,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="18:05"
+                            android:text="18:00"
                             android:textColor="#1E3A8A"
                             android:textSize="20sp"
                             android:textStyle="bold" />

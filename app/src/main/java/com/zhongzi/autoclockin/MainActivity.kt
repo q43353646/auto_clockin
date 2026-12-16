@@ -70,8 +70,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etClickY: EditText
     private lateinit var tvLogs: TextView
 
-    private var selectedMorningTime = "08:45"
-    private var selectedEveningTime = "18:05"
+    private var selectedMorningTime = "08:55"
+    private var selectedEveningTime = "18:00"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -402,7 +402,7 @@ class MainActivity : AppCompatActivity() {
         val updated = old.copy(
             morningTime = selectedMorningTime,
             eveningTime = selectedEveningTime,
-            jitterMinutes = etJitter.text.toString().trim().toIntOrNull()?.coerceIn(0, 60) ?: 5,
+            jitterMinutes = etJitter.text.toString().trim().toIntOrNull()?.coerceIn(0, 60) ?: 0,
             wifiSsids = etWifiSsids.text.toString().trim(),
             pinCode = etPin.text.toString().trim(),
             miniProgramName = etMpName.text.toString().trim().ifEmpty { "中资安全助手" },
