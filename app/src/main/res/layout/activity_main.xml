@@ -48,7 +48,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="v2.3.2 · 稳态翻页与时序微调版"
+                        android:text="v2.3.3 · 修复桌面翻页直达末页版"
                         android:textColor="#BFDBFE"
                         android:textSize="12sp" />
                 </LinearLayout>
