@@ -2,6 +2,8 @@ package com.zhongzi.autoclockin
 
 import android.Manifest
 import android.app.TimePickerDialog
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -61,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPostClickSec: EditText
     private lateinit var etUnlockRetry: EditText
     private lateinit var etClockInRetry: EditText
+    private lateinit var etHomeWaitMs: EditText
+    private lateinit var etSwipeDurationMs: EditText
+    private lateinit var etPinDigitGapMs: EditText
     private lateinit var etClickX: EditText
     private lateinit var etClickY: EditText
     private lateinit var tvLogs: TextView
@@ -114,6 +119,9 @@ class MainActivity : AppCompatActivity() {
         etPostClickSec = findViewById(R.id.etPostClickSec)
         etUnlockRetry = findViewById(R.id.etUnlockRetry)
         etClockInRetry = findViewById(R.id.etClockInRetry)
+        etHomeWaitMs = findViewById(R.id.etHomeWaitMs)
+        etSwipeDurationMs = findViewById(R.id.etSwipeDurationMs)
+        etPinDigitGapMs = findViewById(R.id.etPinDigitGapMs)
         etClickX = findViewById(R.id.etClickX)
         etClickY = findViewById(R.id.etClickY)
         tvLogs = findViewById(R.id.tvLogs)
@@ -122,6 +130,7 @@ class MainActivity : AppCompatActivity() {
         KeepAliveService.start(this)
         AlarmScheduler.scheduleAll(this)
 
+        findViewById<View>(R.id.btnPinWidget).setOnClickListener { requestPinClockInWidget() }
         findViewById<View>(R.id.btnTutorial).setOnClickListener { showTutorialDialog() }
 
         btnStepBasic.setOnClickListener { guideBasicPermissions() }
@@ -202,6 +211,21 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStatus()
         ClockInWidgetProvider.updateAllWidgets(this)
+    }
+
+    private fun requestPinClockInWidget() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = AppWidgetManager.getInstance(this)
+            val provider = ComponentName(this, ClockInWidgetProvider::class.java)
+            if (mgr.isRequestPinAppWidgetSupported) {
+                val ok = mgr.requestPinAppWidget(provider, null, null)
+                if (ok) {
+                    Toast.makeText(this, "请在弹窗中确认添加到桌面", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+        }
+        Toast.makeText(this, "请在桌面长按空白处 → 原子组件 → 最底部「安卓微件」中添加「我来帮你打卡」", Toast.LENGTH_LONG).show()
     }
 
     private fun showTutorialDialog() {
@@ -367,6 +391,9 @@ class MainActivity : AppCompatActivity() {
         etPostClickSec.setText(cfg.postClickWaitSec.toString())
         etUnlockRetry.setText(cfg.unlockRetryCount.toString())
         etClockInRetry.setText(cfg.clockInRetryCount.toString())
+        etHomeWaitMs.setText(cfg.homeWaitMs.toString())
+        etSwipeDurationMs.setText(cfg.swipeDurationMs.toString())
+        etPinDigitGapMs.setText(cfg.pinDigitGapMs.toString())
         etClickX.setText(cfg.fallbackClickXRatio.toString())
         etClickY.setText(cfg.fallbackClickYRatio.toString())
     }
@@ -383,11 +410,14 @@ class MainActivity : AppCompatActivity() {
             autoLockAfter = cbAutoLock.isChecked,
             useActiveCountdown = cbActiveCountdown.isChecked,
             enablePocketTouchShield = cbPocketTouchShield.isChecked,
-            swipeIntervalSec = etSwipeSec.text.toString().trim().toFloatOrNull()?.coerceIn(0.25f, 10.0f) ?: 0.4f,
+            swipeIntervalSec = etSwipeSec.text.toString().trim().toFloatOrNull()?.coerceIn(0.25f, 10.0f) ?: 0.7f,
             openAppWaitSec = etOpenWaitSec.text.toString().trim().toFloatOrNull()?.coerceIn(4.0f, 45.0f) ?: 15.0f,
             postClickWaitSec = etPostClickSec.text.toString().trim().toFloatOrNull()?.coerceIn(0.8f, 20.0f) ?: 1.6f,
             unlockRetryCount = etUnlockRetry.text.toString().trim().toIntOrNull()?.coerceIn(0, 2) ?: 1,
             clockInRetryCount = etClockInRetry.text.toString().trim().toIntOrNull()?.coerceIn(0, 5) ?: 1,
+            homeWaitMs = etHomeWaitMs.text.toString().trim().toIntOrNull()?.coerceIn(200, 2000) ?: 450,
+            swipeDurationMs = etSwipeDurationMs.text.toString().trim().toIntOrNull()?.coerceIn(150, 1000) ?: 300,
+            pinDigitGapMs = etPinDigitGapMs.text.toString().trim().toIntOrNull()?.coerceIn(40, 500) ?: 75,
             fallbackClickXRatio = etClickX.text.toString().trim().toFloatOrNull()?.coerceIn(0.05f, 0.95f) ?: 0.50f,
             fallbackClickYRatio = etClickY.text.toString().trim().toFloatOrNull()?.coerceIn(0.05f, 0.95f) ?: 0.53f,
             todayTargetDate = ""

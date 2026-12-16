@@ -142,7 +142,7 @@ object ClockInExecutor {
             }
         }
         done.await()
-        if (passThrough) delay(20)
+        if (passThrough) delay(50)
     }
 
     private fun hideTouchShieldImmediate(context: Context) {

@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+base {
+    archivesName.set("我来帮你打卡")
+}
+
 android {
     namespace = "com.zhongzi.autoclockin"
     compileSdk = 35
@@ -11,9 +15,8 @@ android {
         applicationId = "com.zhongzi.autoclockin"
         minSdk = 28
         targetSdk = 35
-        versionCode = 13
-        versionName = "2.3.0"
-        setProperty("archivesBaseName", "我来帮你打卡")
+        versionCode = 15
+        versionName = "2.3.2"
     }
 
     buildFeatures {

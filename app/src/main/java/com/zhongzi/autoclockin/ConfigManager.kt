@@ -24,7 +24,10 @@ data class AppConfig(
     val enablePocketTouchShield: Boolean = true,
     val unlockRetryCount: Int = 1,
     val clockInRetryCount: Int = 1,
-    val swipeIntervalSec: Float = 0.4f,
+    val swipeIntervalSec: Float = 0.7f,
+    val homeWaitMs: Int = 450,
+    val swipeDurationMs: Int = 300,
+    val pinDigitGapMs: Int = 75,
     val openAppWaitSec: Float = 15.0f,
     val postClickWaitSec: Float = 1.6f,
     val fallbackClickXRatio: Float = 0.50f,
@@ -78,7 +81,10 @@ class ConfigManager(private val context: Context) {
             enablePocketTouchShield = prefs.getBoolean("enablePocketTouchShield", true),
             unlockRetryCount = prefs.getInt("unlockRetryCount", 1).coerceIn(0, 2),
             clockInRetryCount = prefs.getInt("clockInRetryCount", 1).coerceIn(0, 5),
-            swipeIntervalSec = prefs.getFloat("swipeIntervalSec", 0.4f),
+            swipeIntervalSec = prefs.getFloat("swipeIntervalSec", 0.7f),
+            homeWaitMs = prefs.getInt("homeWaitMs", 450).coerceIn(200, 2000),
+            swipeDurationMs = prefs.getInt("swipeDurationMs", 300).coerceIn(150, 1000),
+            pinDigitGapMs = prefs.getInt("pinDigitGapMs", 75).coerceIn(40, 500),
             openAppWaitSec = prefs.getFloat("openAppWaitSec", 15.0f),
             postClickWaitSec = prefs.getFloat("postClickWaitSec", 1.6f),
             fallbackClickXRatio = prefs.getFloat("fallbackClickXRatio", 0.50f),
@@ -112,6 +118,9 @@ class ConfigManager(private val context: Context) {
             .putInt("unlockRetryCount", cfg.unlockRetryCount.coerceIn(0, 2))
             .putInt("clockInRetryCount", cfg.clockInRetryCount.coerceIn(0, 5))
             .putFloat("swipeIntervalSec", cfg.swipeIntervalSec)
+            .putInt("homeWaitMs", cfg.homeWaitMs.coerceIn(200, 2000))
+            .putInt("swipeDurationMs", cfg.swipeDurationMs.coerceIn(150, 1000))
+            .putInt("pinDigitGapMs", cfg.pinDigitGapMs.coerceIn(40, 500))
             .putFloat("openAppWaitSec", cfg.openAppWaitSec)
             .putFloat("postClickWaitSec", cfg.postClickWaitSec)
             .putFloat("fallbackClickXRatio", cfg.fallbackClickXRatio)

@@ -236,7 +236,7 @@ class ClockInAccessibilityService : AccessibilityService() {
         return km.isKeyguardLocked
     }
 
-    private suspend fun tryEnterPinViaNodesOrOcr(pin: String, cm: ConfigManager): Boolean {
+    private suspend fun tryEnterPinViaNodesOrOcr(pin: String, digitGapMs: Long, cm: ConfigManager): Boolean {
         // 1) 优先尝试多窗口无障碍节点（最快，0 截屏开销）
         val firstDigit = pin.firstOrNull()?.toString() ?: return false
         var hasNodes = false
@@ -256,7 +256,7 @@ class ClockInAccessibilityService : AccessibilityService() {
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     clickPoint(r.centerX().toFloat(), r.centerY().toFloat(), 45L)
-                    delay(65)
+                    delay(digitGapMs)
                 } else {
                     missingCount++
                     cm.appendLog("WARN", "未找到锁屏数字键 (第 ${idx + 1} 位)")
@@ -281,7 +281,7 @@ class ClockInAccessibilityService : AccessibilityService() {
                         val pt = digitMap[ch.toString()]
                         if (pt != null) {
                             clickPoint(pt.first, pt.second, 45L)
-                            delay(70)
+                            delay(digitGapMs)
                         } else {
                             missingCount++
                             cm.appendLog("WARN", "OCR 未识别到锁屏数字键 (第 ${idx + 1} 位)")
@@ -342,7 +342,8 @@ class ClockInAccessibilityService : AccessibilityService() {
 
             if (!isDeviceLocked()) return true
 
-            val enteredAll = tryEnterPinViaNodesOrOcr(pin, cm)
+            val digitGapMs = cm.getConfig().pinDigitGapMs.toLong().coerceIn(40L, 500L)
+            val enteredAll = tryEnterPinViaNodesOrOcr(pin, digitGapMs, cm)
             if (enteredAll) {
                 for (i in 0 until 6) {
                     if (!isDeviceLocked()) break
@@ -385,16 +386,31 @@ class ClockInAccessibilityService : AccessibilityService() {
         }
 
         val swipeWaitMs = (cfg.swipeIntervalSec * 1000f).toLong().coerceIn(250L, 10000L)
+        val homeWaitMs = cfg.homeWaitMs.toLong().coerceIn(200L, 2000L)
+        val swipeDurationMs = cfg.swipeDurationMs.toLong().coerceIn(150L, 1000L)
 
         cm.appendLog("INFO", "返回桌面查找 [${cfg.miniProgramName}] 快捷方式...")
         performGlobalAction(GLOBAL_ACTION_HOME)
-        delay(280)
+        delay(homeWaitMs)
         performGlobalAction(GLOBAL_ACTION_HOME)
-        delay(280)
+        delay(homeWaitMs)
 
         val patterns = listOf(cfg.miniProgramName, cfg.miniProgramShortName).filter { it.isNotBlank() }
         var targetNode: AccessibilityNodeInfo? = null
         var matchedText = ""
+
+        fun collectPageFingerprint(): String {
+            val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return ""
+            val labels = mutableListOf<String>()
+            fun dfs(n: AccessibilityNodeInfo?) {
+                if (n == null || labels.size >= 40) return
+                val t = n.text?.toString()?.trim()
+                if (!t.isNullOrEmpty()) labels.add(t)
+                for (i in 0 until n.childCount) dfs(n.getChild(i))
+            }
+            dfs(root)
+            return labels.joinToString("|")
+        }
 
         fun searchCurrentPage(): AccessibilityNodeInfo? {
             for (p in patterns) {
@@ -414,12 +430,40 @@ class ClockInAccessibilityService : AccessibilityService() {
         targetNode = searchCurrentPage()
         val w = screenWidth().toFloat()
         val h = screenHeight().toFloat()
-        for (page in 0 until 3) {
+        var prevFp = collectPageFingerprint()
+
+        // 1) 向右翻页最多 5 页，检测到页底回弹（页面指纹未变化）立刻停止向右空滑
+        for (page in 0 until 5) {
             if (targetNode != null) break
-            cm.appendLog("INFO", "桌面第 ${page + 1} 次右滑查找快捷方式 (间隔 ${cfg.swipeIntervalSec}s)")
-            swipePoints(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, 200)
+            cm.appendLog("INFO", "桌面第 ${page + 1} 次向右翻页查找 (手势 ${swipeDurationMs}ms / 等待 ${cfg.swipeIntervalSec}s)")
+            swipePoints(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, swipeDurationMs)
             delay(swipeWaitMs)
             targetNode = searchCurrentPage()
+            if (targetNode != null) break
+            val curFp = collectPageFingerprint()
+            if (curFp.isNotEmpty() && curFp == prevFp) {
+                cm.appendLog("INFO", "已到达桌面最末页（页面未变化），停止向右翻页")
+                break
+            }
+            prevFp = curFp
+        }
+
+        // 2) 若向右未找到，回到主屏后再向左最多翻 3 页（覆盖位于主屏左侧的桌面页）
+        if (targetNode == null) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            delay(homeWaitMs)
+            prevFp = collectPageFingerprint()
+            for (page in 0 until 3) {
+                if (targetNode != null) break
+                cm.appendLog("INFO", "桌面第 ${page + 1} 次向左翻页查找...")
+                swipePoints(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f, swipeDurationMs)
+                delay(swipeWaitMs)
+                targetNode = searchCurrentPage()
+                if (targetNode != null) break
+                val curFp = collectPageFingerprint()
+                if (curFp.isNotEmpty() && curFp == prevFp) break
+                prevFp = curFp
+            }
         }
 
         if (targetNode == null) {
