@@ -42,7 +42,9 @@ data class AppConfig(
     val lastMorningRecordDate: String = "",
     val lastEveningStatus: String = "",
     val lastEveningActualTime: String = "",
-    val lastEveningRecordDate: String = ""
+    val lastEveningRecordDate: String = "",
+    val lastMorningSource: String = "",
+    val lastEveningSource: String = ""
 )
 
 class ConfigManager(private val context: Context) {
@@ -99,7 +101,9 @@ class ConfigManager(private val context: Context) {
             lastMorningRecordDate = prefs.getString("lastMorningRecordDate", "") ?: "",
             lastEveningStatus = prefs.getString("lastEveningStatus", "") ?: "",
             lastEveningActualTime = prefs.getString("lastEveningActualTime", "") ?: "",
-            lastEveningRecordDate = prefs.getString("lastEveningRecordDate", "") ?: ""
+            lastEveningRecordDate = prefs.getString("lastEveningRecordDate", "") ?: "",
+            lastMorningSource = prefs.getString("lastMorningSource", "") ?: "",
+            lastEveningSource = prefs.getString("lastEveningSource", "") ?: ""
         )
     }
 
@@ -136,6 +140,8 @@ class ConfigManager(private val context: Context) {
             .putString("lastEveningStatus", cfg.lastEveningStatus)
             .putString("lastEveningActualTime", cfg.lastEveningActualTime)
             .putString("lastEveningRecordDate", cfg.lastEveningRecordDate)
+            .putString("lastMorningSource", cfg.lastMorningSource)
+            .putString("lastEveningSource", cfg.lastEveningSource)
             .apply()
         securePrefs.edit().putString("pinCode", cfg.pinCode).apply()
     }

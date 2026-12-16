@@ -15,8 +15,8 @@ android {
         applicationId = "com.zhongzi.autoclockin"
         minSdk = 28
         targetSdk = 35
-        versionCode = 16
-        versionName = "2.3.3"
+        versionCode = 18
+        versionName = "2.3.5"
     }
 
     buildFeatures {

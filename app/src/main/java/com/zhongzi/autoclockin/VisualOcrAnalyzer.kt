@@ -61,13 +61,17 @@ data class OcrPageState(
 
     fun extractClockInTime(mode: String): String? {
         val zone = if (mode == "morning") leftBoxText else rightBoxText
-        val times = TIME_REGEX.findAll(zone).map { it.value }.toList()
-        if (times.size >= 2) return times.last()
-        return times.firstOrNull { it != "09:00:00" && it != "18:00:00" }
+        val normalized = zone.replace('：', ':')
+        val times = TIME_REGEX.findAll(normalized)
+            .map { it.value.replace(" ", "") }
+            .toList()
+        val nonShift = times.lastOrNull { it != "09:00:00" && it != "18:00:00" }
+        if (nonShift != null) return nonShift
+        return if (times.size >= 2) times.last() else null
     }
 
     companion object {
-        private val TIME_REGEX = Regex("\\d{1,2}:\\d{2}:\\d{2}")
+        private val TIME_REGEX = Regex("\\d{1,2}\\s*:\\s*\\d{2}\\s*:\\s*\\d{2}")
     }
 }
 

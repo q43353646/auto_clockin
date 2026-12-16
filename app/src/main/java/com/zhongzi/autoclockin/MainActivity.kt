@@ -130,7 +130,6 @@ class MainActivity : AppCompatActivity() {
         KeepAliveService.start(this)
         AlarmScheduler.scheduleAll(this)
 
-        findViewById<View>(R.id.btnPinWidget).setOnClickListener { requestPinClockInWidget() }
         findViewById<View>(R.id.btnTutorial).setOnClickListener { showTutorialDialog() }
 
         btnStepBasic.setOnClickListener { guideBasicPermissions() }

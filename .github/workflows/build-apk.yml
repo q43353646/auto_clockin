@@ -36,5 +36,5 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: ZhongziAutoClockIn-APK
+          name: 我来帮你打卡-APK
           path: app/build/outputs/apk/release/*.apk

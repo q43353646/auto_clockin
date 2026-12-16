@@ -383,6 +383,72 @@ object ClockInExecutor {
     }
 
     /**
+     * 只要 OCR 扫到小程序打卡页，就顺手把左右两侧（上班/下班）的真实打卡时间同步到配置与桌面小组件，
+     * 避免测试点击或复查兜底时用当前手机时间覆盖小程序里的真实打卡时间。
+     */
+    private fun syncBothSidesFromOcr(context: Context, cm: ConfigManager, ocr: OcrPageState?, newlyAutoMode: String? = null) {
+        if (ocr == null || !ocr.isOnClockInPage()) return
+        val today = ConfigManager.todayStr()
+        var cfg = cm.getConfig()
+        var changed = false
+
+        if (ocr.isSideClockedIn("morning")) {
+            val mt = ocr.extractClockInTime("morning")
+            val curTime = if (cfg.lastMorningRecordDate == today) cfg.lastMorningActualTime else ""
+            val curSrc = if (cfg.lastMorningRecordDate == today) cfg.lastMorningSource else ""
+            val nextTime = mt ?: curTime
+            val nextSrc = when {
+                curSrc == "AUTO" -> "AUTO"
+                newlyAutoMode == "morning" && curSrc != "MANUAL" -> "AUTO"
+                else -> "MANUAL"
+            }
+            if (cfg.lastMorningActualTime != nextTime ||
+                cfg.lastMorningRecordDate != today ||
+                cfg.lastMorningStatus != "SUCCESS" ||
+                cfg.lastMorningSource != nextSrc
+            ) {
+                cfg = cfg.copy(
+                    lastMorningSuccessDate = today,
+                    lastMorningStatus = "SUCCESS",
+                    lastMorningActualTime = nextTime,
+                    lastMorningRecordDate = today,
+                    lastMorningSource = nextSrc
+                )
+                changed = true
+            }
+        }
+        if (ocr.isSideClockedIn("evening")) {
+            val et = ocr.extractClockInTime("evening")
+            val curTime = if (cfg.lastEveningRecordDate == today) cfg.lastEveningActualTime else ""
+            val curSrc = if (cfg.lastEveningRecordDate == today) cfg.lastEveningSource else ""
+            val nextTime = et ?: curTime
+            val nextSrc = when {
+                curSrc == "AUTO" -> "AUTO"
+                newlyAutoMode == "evening" && curSrc != "MANUAL" -> "AUTO"
+                else -> "MANUAL"
+            }
+            if (cfg.lastEveningActualTime != nextTime ||
+                cfg.lastEveningRecordDate != today ||
+                cfg.lastEveningStatus != "SUCCESS" ||
+                cfg.lastEveningSource != nextSrc
+            ) {
+                cfg = cfg.copy(
+                    lastEveningSuccessDate = today,
+                    lastEveningStatus = "SUCCESS",
+                    lastEveningActualTime = nextTime,
+                    lastEveningRecordDate = today,
+                    lastEveningSource = nextSrc
+                )
+                changed = true
+            }
+        }
+        if (changed) {
+            cm.saveConfig(cfg)
+            ClockInWidgetProvider.updateAllWidgets(context)
+        }
+    }
+
+    /**
      * 阶段2：动态视觉(蓝/红圈) + 离线中文 OCR 轮询等待 -> 精准点圆心 -> OCR 终极确认红框标记
      */
     private suspend fun performVisualOcrClockIn(
@@ -430,6 +496,7 @@ object ClockInExecutor {
                     val circle = VisualOcrAnalyzer.analyzeCircle(bmp)
                     val ocr = VisualOcrAnalyzer.recognizeText(bmp)
                     val fgPkg = scanSvc?.getForegroundPackageName() ?: ""
+                    syncBothSidesFromOcr(context, cm, ocr)
 
                     // 自动打卡时若 OCR 发现已经手动打过卡，立刻跳过点击并走“已手动打卡”通知通道
                     if (!isManualTest && ocr != null && ocr.isOnClockInPage() && ocr.isSideClockedIn(mode)) {
@@ -551,6 +618,7 @@ object ClockInExecutor {
                 try {
                     val ocr = VisualOcrAnalyzer.recognizeText(verifyBmp)
                     val badgeBlue = VisualOcrAnalyzer.hasNormalBadgeBlue(verifyBmp, mode)
+                    syncBothSidesFromOcr(context, cm, ocr, newlyAutoMode = mode)
                     if (ocr != null) {
                         val zoneText = if (mode == "morning") ocr.leftBoxText else ocr.rightBoxText
                         cm.appendLog("INFO", "点后第${attempt}次 OCR 复查${sideName}: [$zoneText] (蓝标=$badgeBlue)")
@@ -603,7 +671,8 @@ object ClockInExecutor {
         mode: String,
         today: String,
         status: String,
-        actualTime: String
+        actualTime: String,
+        source: String
     ) {
         val latest = cm.getConfig()
         val updated = if (mode == "morning") {
@@ -611,14 +680,16 @@ object ClockInExecutor {
                 lastMorningSuccessDate = if (status == "SUCCESS") today else latest.lastMorningSuccessDate,
                 lastMorningStatus = status,
                 lastMorningActualTime = actualTime,
-                lastMorningRecordDate = today
+                lastMorningRecordDate = today,
+                lastMorningSource = source
             )
         } else {
             latest.copy(
                 lastEveningSuccessDate = if (status == "SUCCESS") today else latest.lastEveningSuccessDate,
                 lastEveningStatus = status,
                 lastEveningActualTime = actualTime,
-                lastEveningRecordDate = today
+                lastEveningRecordDate = today,
+                lastEveningSource = source
             )
         }
         cm.saveConfig(updated)
@@ -668,7 +739,7 @@ object ClockInExecutor {
                 if (service1 == null) {
                     val msg = "无障碍服务未开启或已被系统回收"
                     cm.appendLog("ERROR", msg)
-                    recordClockInStatus(appCtx, cm, mode, today, "FAILED", "")
+                    recordClockInStatus(appCtx, cm, mode, today, "FAILED", "", "")
                     sendResultNotification(appCtx, "${modeLabel}失败 (${ConfigManager.nowTimeStr()})", msg)
                     if (!isManualTest) launchFallbackAlarm(appCtx, cm, modeLabel, msg)
                     onComplete?.invoke(false, msg)
@@ -705,7 +776,7 @@ object ClockInExecutor {
                 if (!unlocked) {
                     val msg = "锁屏亮屏或密码解锁连续 $maxUnlockAttempts 次失败，请确认已开启「锁屏显示/后台弹出界面」并手动打卡"
                     cm.appendLog("ERROR", msg)
-                    recordClockInStatus(appCtx, cm, mode, today, "FAILED", "")
+                    recordClockInStatus(appCtx, cm, mode, today, "FAILED", "", "")
                     sendResultNotification(appCtx, "${modeLabel}失败 (${ConfigManager.nowTimeStr()})", msg)
                     if (!isManualTest) launchFallbackAlarm(appCtx, cm, modeLabel, msg)
                     onComplete?.invoke(false, msg)
@@ -753,24 +824,39 @@ object ClockInExecutor {
                     }
                 }
                 val now = ConfigManager.nowTimeStr()
-                val extractedTime = TIME_EXTRACT_REGEX.find(msg)?.groupValues?.get(1) ?: now
+                val ocrMatchedTime = TIME_EXTRACT_REGEX.find(msg)?.groupValues?.get(1)
+                val latestCfg = cm.getConfig()
+                val existingRealTime = if (mode == "morning") {
+                    if (latestCfg.lastMorningRecordDate == today) latestCfg.lastMorningActualTime else ""
+                } else {
+                    if (latestCfg.lastEveningRecordDate == today) latestCfg.lastEveningActualTime else ""
+                }
+                val existingSource = if (mode == "morning") {
+                    if (latestCfg.lastMorningRecordDate == today) latestCfg.lastMorningSource else ""
+                } else {
+                    if (latestCfg.lastEveningRecordDate == today) latestCfg.lastEveningSource else ""
+                }
+                // 严格只保留 OCR 读出的真实打卡时间，绝不用当前手机时间充数
+                val finalRealTime = ocrMatchedTime ?: existingRealTime
                 when (outcome) {
                     RunOutcome.SUCCESS -> {
-                        recordClockInStatus(appCtx, cm, mode, today, "SUCCESS", extractedTime)
+                        val finalSource = if (existingSource == "MANUAL") "MANUAL" else "AUTO"
+                        recordClockInStatus(appCtx, cm, mode, today, "SUCCESS", finalRealTime, finalSource)
                         cm.appendLog("INFO", "完成: $msg")
                         sendResultNotification(appCtx, "${modeLabel}成功 ($now)", msg)
                         performGoHomeAndLock(appCtx, cfg.autoLockAfter, cm)
                         onComplete?.invoke(true, msg)
                     }
                     RunOutcome.ALREADY_CLOCKED_IN -> {
-                        recordClockInStatus(appCtx, cm, mode, today, "SUCCESS", extractedTime)
+                        val finalSource = if (existingSource == "AUTO") "AUTO" else "MANUAL"
+                        recordClockInStatus(appCtx, cm, mode, today, "SUCCESS", finalRealTime, finalSource)
                         cm.appendLog("INFO", "已手动打卡: $msg")
                         sendResultNotification(appCtx, "${modeLabel}已手动完成 ($now)", msg)
                         performGoHomeAndLock(appCtx, cfg.autoLockAfter, cm)
                         onComplete?.invoke(true, msg)
                     }
                     RunOutcome.FAILED -> {
-                        recordClockInStatus(appCtx, cm, mode, today, "FAILED", "")
+                        recordClockInStatus(appCtx, cm, mode, today, "FAILED", "", "")
                         cm.appendLog("ERROR", "未成功: $msg")
                         sendResultNotification(appCtx, "${modeLabel}失败 ($now)", msg)
                         if (!isManualTest) launchFallbackAlarm(appCtx, cm, modeLabel, msg)
