@@ -608,13 +608,13 @@ class MainActivity : AppCompatActivity() {
     private fun startWirelessPairingGuide() {
         if (WirelessAdbHelper.hasWriteSecureSettings(this)) {
             AlertDialog.Builder(this)
-                .setTitle("无线调试授权与受限解锁")
+                .setTitle("无线调试授权与无障碍修复")
                 .setMessage(
-                    "已拥有永久自拉起权限。若覆盖更新 APK 后遇到「无法滑动 / 可见标签=0 / 音量键失效」，说明 Android 15 重新锁住了受限设置。\n\n" +
-                        "打开「开发者选项 → 无线调试」开关后，点下方「解除受限设置」即可通过无线 ADB 强制解锁。"
+                    "已拥有永久自拉起权限。若遇到「无障碍开关秒弹回 / 无法滑动 / 可见标签=0」，说明手机管家拦截或 Android 15 受限设置触发了保护。\n\n" +
+                        "打开「开发者选项 → 无线调试」开关后，点下方按钮即可一键重置手机管家拦截、解除受限设置并重拉无障碍。"
                 )
-                .setPositiveButton("直连解除受限设置") { _, _ ->
-                    Toast.makeText(this, "正在连接无线调试并解除受限设置（请确认无线调试已开启）...", Toast.LENGTH_LONG).show()
+                .setPositiveButton("直连一键修复无障碍") { _, _ ->
+                    Toast.makeText(this, "正在连接无线调试修复无障碍与重置手机管家拦截...", Toast.LENGTH_LONG).show()
                     WirelessAdbHelper.quickUnlockRestrictedAsync(this) { ok, msg ->
                         runOnUiThread {
                             refreshStatus()

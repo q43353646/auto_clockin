@@ -163,7 +163,8 @@ object WirelessAdbHelper {
 
             cm.appendLog("INFO", "已发现调试端口 $connPort，正在执行永久自拉起授权...")
             val pkg = context.packageName
-            val cmd = "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
+            val cmd = "am force-stop com.vivo.safecenter 2>/dev/null; " +
+                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
                 "appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; " +
                 "appops set $pkg android:access_restricted_settings allow"
             var outText = ""
@@ -174,6 +175,7 @@ object WirelessAdbHelper {
             }
 
             if (hasWriteSecureSettings(context)) {
+                delay(300)
                 ensureAccessibilityEnabled(context, forceToggle = true)
                 true to "永久授权成功！重启手机后依然有效，现在可以关闭「无线调试」开关了。"
             } else {
@@ -204,7 +206,8 @@ object WirelessAdbHelper {
                     return@launch
                 }
                 val pkg = appCtx.packageName
-                val cmd = "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
+                val cmd = "am force-stop com.vivo.safecenter 2>/dev/null; " +
+                    "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
                     "appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; " +
                     "appops set $pkg android:access_restricted_settings allow"
                 var outText = ""
@@ -213,8 +216,9 @@ object WirelessAdbHelper {
                     outText = "${res.stdout} ${res.stderr}".trim()
                     cm.appendLog("INFO", "直连解除受限退出码=${res.exitCode} 输出=$outText")
                 }
+                delay(300)
                 ensureAccessibilityEnabled(appCtx, forceToggle = true)
-                onResult(true, "已通过无线调试强制解除 Android 15 受限设置并重拉无障碍！现在可关闭无线调试并点「测上班」验证。")
+                onResult(true, "已通过无线调试重置手机管家拦截、解除受限设置并重拉无障碍！现在可关闭无线调试并点「测上班」验证。")
             } catch (e: Exception) {
                 val err = e.message ?: e.javaClass.simpleName
                 cm.appendLog("ERROR", "直连解除受限失败: $err")
