@@ -227,6 +227,80 @@ object WirelessAdbHelper {
         }
     }
 
+    fun isAccessibilityEnabledInSettings(context: Context): Boolean {
+        return try {
+            val resolver = context.contentResolver
+            val enabled = Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+            if (!enabled) return false
+            val current = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            val serviceId = "${context.packageName}/${ClockInAccessibilityService::class.java.name}"
+            current.split(":").any { it.equals(serviceId, ignoreCase = true) }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 打卡前静默自愈：当检测到无障碍被手机管家(com.vivo.safecenter)秒清时，
+     * 利用 WRITE_SECURE_SETTINGS 临时开启无线调试 -> 静默执行 am force-stop com.vivo.safecenter + 放行受限设置
+     * -> 立即还原关闭无线调试 -> 重拉无障碍。
+     * 仅在已连 Wi-Fi 且已完成过应用内无线调试配对时生效；失败则快速返回 false 交由兜底强提醒。
+     */
+    suspend fun autoHealViaWirelessAdb(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val cm = ConfigManager(appCtx)
+        if (!hasWriteSecureSettings(appCtx) || !isWirelessAdbSupported()) return false
+
+        val resolver = appCtx.contentResolver
+        val wasWifiAdbOn = try {
+            Settings.Global.getInt(resolver, "adb_wifi_enabled", 0)
+        } catch (_: Exception) {
+            0
+        }
+        var toggledWifiAdb = false
+
+        return try {
+            if (wasWifiAdbOn == 0) {
+                try {
+                    Settings.Global.putInt(resolver, "adb_wifi_enabled", 1)
+                    toggledWifiAdb = true
+                    cm.appendLog("INFO", "自愈流程：已临时开启无线调试，正在发现本机调试端口...")
+                    delay(1200)
+                } catch (e: Exception) {
+                    cm.appendLog("WARN", "自愈流程：无法自动开启无线调试 (${e.message})")
+                }
+            }
+            val connPort = discoverConnectionPortOnce(appCtx, 5500L)
+            if (connPort == null) {
+                cm.appendLog("WARN", "自愈流程：未发现本机无线调试端口（可能未连 Wi-Fi 或尚未完成应用内配对）")
+                return false
+            }
+            val pkg = appCtx.packageName
+            val cmd = "am force-stop com.vivo.safecenter 2>/dev/null; " +
+                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
+                "appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; " +
+                "appops set $pkg android:access_restricted_settings allow"
+            Wadb.connect(connPort, identityName = IDENTITY_NAME).use { session ->
+                val res = session.shell(cmd)
+                val outText = "${res.stdout} ${res.stderr}".trim()
+                cm.appendLog("INFO", "打卡前静默自愈已执行退出码=${res.exitCode} 输出=$outText")
+            }
+            delay(300)
+            ensureAccessibilityEnabled(appCtx, forceToggle = true)
+            true
+        } catch (e: Exception) {
+            cm.appendLog("WARN", "打卡前静默自愈失败: ${e.message ?: e.javaClass.simpleName}")
+            false
+        } finally {
+            if (toggledWifiAdb) {
+                try {
+                    Settings.Global.putInt(resolver, "adb_wifi_enabled", 0)
+                    cm.appendLog("INFO", "自愈流程：已自动还原关闭无线调试开关")
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun pairAndGrantAsync(
         context: Context,
         pairingPort: Int,

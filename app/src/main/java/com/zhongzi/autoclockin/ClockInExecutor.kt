@@ -709,8 +709,22 @@ object ClockInExecutor {
                 // 真正进入执行阶段：展示通知栏控制通知（运行中按任意音量键即可急停）
                 showRunningNotification(appCtx, modeLabel)
 
-                val service1 = WirelessAdbHelper.getFreshAccessibilityService(appCtx, forceReenable = false)
-                if (service1 == null) {
+                var service1 = WirelessAdbHelper.getFreshAccessibilityService(appCtx, forceReenable = false)
+                if (service1 != null) {
+                    delay(450)
+                }
+                val wipedBySafecenter = service1 == null ||
+                    !WirelessAdbHelper.isAccessibilityEnabledInSettings(appCtx) ||
+                    !service1.isAlive()
+                if (wipedBySafecenter && WirelessAdbHelper.hasWriteSecureSettings(appCtx)) {
+                    cm.appendLog("WARN", "检测到无障碍未存活或被手机管家秒清，触发打卡前自动静默自愈...")
+                    val healed = WirelessAdbHelper.autoHealViaWirelessAdb(appCtx)
+                    if (healed) {
+                        service1 = WirelessAdbHelper.getFreshAccessibilityService(appCtx, forceReenable = true)
+                        if (service1 != null) delay(400)
+                    }
+                }
+                if (service1 == null || !WirelessAdbHelper.isAccessibilityEnabledInSettings(appCtx)) {
                     val msg = "无障碍服务未开启或已被系统回收"
                     cm.appendLog("ERROR", msg)
                     recordClockInStatus(appCtx, cm, mode, today, "FAILED", "", "")
