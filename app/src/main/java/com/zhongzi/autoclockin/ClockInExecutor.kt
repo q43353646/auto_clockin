@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -197,30 +196,7 @@ object ClockInExecutor {
         } catch (_: Exception) {}
     }
 
-    fun getCurrentWifiSsid(context: Context): String {
-        return try {
-            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            if (!wm.isWifiEnabled) return ""
-            @Suppress("DEPRECATION")
-            val raw = wm.connectionInfo?.ssid ?: return ""
-            val clean = raw.trim('"')
-            if (clean == "<unknown ssid>" || clean == "0x") "" else clean
-        } catch (_: Exception) {
-            ""
-        }
-    }
 
-    private fun checkCompanyWifi(context: Context, ssids: String): Pair<Boolean, String> {
-        if (ssids.isBlank()) return true to "未绑定公司 Wi-Fi，跳过校验"
-        val cur = getCurrentWifiSsid(context)
-        if (cur.isBlank()) return false to "未读取到 Wi-Fi SSID（请确认已连 Wi-Fi 且开启位置权限/定位开关）"
-        val allowed = ssids.split(",", "，", "\n").map { it.trim() }.filter { it.isNotEmpty() }
-        return if (allowed.any { it.equals(cur, ignoreCase = true) }) {
-            true to "已连接公司 Wi-Fi: $cur"
-        } else {
-            false to "当前 Wi-Fi [$cur] 不在公司列表 [$ssids] 中"
-        }
-    }
 
     private suspend fun confirmIfUserActive(context: Context, service: ClockInAccessibilityService, modeLabel: String): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -727,12 +703,7 @@ object ClockInExecutor {
                         cm.appendLog("INFO", "今天 ($today) 为休息日/法定节假日，跳过执行")
                         return@launch
                     }
-                    val (wifiOk, wifiMsg) = checkCompanyWifi(appCtx, cfg.wifiSsids)
-                    if (!wifiOk) {
-                        cm.appendLog("INFO", "Wi-Fi 守卫拦截: $wifiMsg")
-                        return@launch
-                    }
-                    cm.appendLog("INFO", wifiMsg)
+                    cm.appendLog("INFO", "开始执行自动${modeLabel}（模式=${cfg.clockInMode}）")
                 }
 
                 // 真正进入执行阶段：展示通知栏控制通知（运行中按任意音量键即可急停）

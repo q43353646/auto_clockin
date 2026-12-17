@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #EAF2FF;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #mapCanvas {
+    display: block; width: 100%; height: 100%;
+  }
+  .zoom-box {
+    position: absolute; right: 10px; top: 10px;
+    display: flex; flex-direction: column; gap: 6px; z-index: 10;
+  }
+  .zoom-btn {
+    width: 32px; height: 32px; border-radius: 10px; border: 1px solid #DCE6F5;
+    background: rgba(255,255,255,0.95); color: #1E293B;
+    font-size: 18px; font-weight: 600; line-height: 30px; text-align: center;
+    box-shadow: 0 2px 6px rgba(15,23,42,0.10);
+  }
+  .hint-pill {
+    position: absolute; left: 10px; top: 10px;
+    background: rgba(255,255,255,0.92); color: #475569;
+    font-size: 11px; padding: 4px 10px; border-radius: 12px;
+    border: 1px solid #DCE6F5; pointer-events: none;
+    box-shadow: 0 2px 6px rgba(15,23,42,0.08);
+  }
+</style>
+</head>
+<body>
+<canvas id="mapCanvas"></canvas>
+<div class="hint-pill">点击地图设点 · 拖动浏览</div>
+<div class="zoom-box">
+  <div class="zoom-btn" id="btnZoomIn">+</div>
+  <div class="zoom-btn" id="btnZoomOut">−</div>
+</div>
+<script>
+(function() {
+  const canvas = document.getElementById('mapCanvas');
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+
+  // 默认中心（北京天安门附近 GCJ-02），定位后自动居中
+  let centerLat = 39.9087;
+  let centerLng = 116.3975;
+  let zoom = 16;
+
+  let targetLat = null;
+  let targetLng = null;
+  let targetName = '公司打卡点';
+  let radiusMeters = 200;
+
+  let currentLat = null;
+  let currentLng = null;
+
+  const tileCache = new Map();
+  let width = 300, height = 210;
+
+  function resize() {
+    width = window.innerWidth || 300;
+    height = window.innerHeight || 210;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    render();
+  }
+  window.addEventListener('resize', resize);
+
+  function lngToWorldX(lng, z) {
+    return ((lng + 180) / 360) * 256 * Math.pow(2, z);
+  }
+  function latToWorldY(lat, z) {
+    const rad = lat * Math.PI / 180;
+    const merc = Math.log(Math.tan(Math.PI / 4 + rad / 2));
+    return (1 - merc / Math.PI) / 2 * 256 * Math.pow(2, z);
+  }
+  function worldXToLng(wx, z) {
+    return wx / (256 * Math.pow(2, z)) * 360 - 180;
+  }
+  function worldYToLat(wy, z) {
+    const n = Math.PI - 2 * Math.PI * wy / (256 * Math.pow(2, z));
+    return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  }
+  function metersPerPixel(lat, z) {
+    return 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z);
+  }
+
+  function getTile(tx, ty, z) {
+    const key = z + '/' + tx + '/' + ty;
+    if (tileCache.has(key)) return tileCache.get(key);
+    const img = new Image();
+    const sub = ((Math.abs(tx + ty) % 4) + 1);
+    img.src = 'https://webrd0' + sub + '.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=' + tx + '&y=' + ty + '&z=' + z;
+    img.onload = () => render();
+    tileCache.set(key, img);
+    if (tileCache.size > 160) {
+      const firstKey = tileCache.keys().next().value;
+      tileCache.delete(firstKey);
+    }
+    return img;
+  }
+
+  function drawRoundedRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawLabelPill(x, y, text, bg, border, fg) {
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    const tw = ctx.measureText(text).width;
+    const pw = tw + 16;
+    const ph = 22;
+    const px = x - pw / 2;
+    const py = y - ph / 2;
+    ctx.save();
+    ctx.shadowColor = 'rgba(15,23,42,0.12)';
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetY = 2;
+    drawRoundedRect(px, py, pw, ph, 11);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.restore();
+    if (border) {
+      drawRoundedRect(px, py, pw, ph, 11);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 0.5);
+  }
+
+  function render() {
+    ctx.fillStyle = '#E8F0FE';
+    ctx.fillRect(0, 0, width, height);
+
+    const cxWorld = lngToWorldX(centerLng, zoom);
+    const cyWorld = latToWorldY(centerLat, zoom);
+    const leftWorld = cxWorld - width / 2;
+    const topWorld = cyWorld - height / 2;
+
+    const minTx = Math.floor(leftWorld / 256);
+    const maxTx = Math.floor((leftWorld + width) / 256);
+    const minTy = Math.floor(topWorld / 256);
+    const maxTy = Math.floor((topWorld + height) / 256);
+    const maxIndex = Math.pow(2, zoom);
+
+    // 1. 绘制高德矢量底图瓦片
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        if (ty < 0 || ty >= maxIndex) continue;
+        const wrappedTx = ((tx % maxIndex) + maxIndex) % maxIndex;
+        const img = getTile(wrappedTx, ty, zoom);
+        const sx = Math.round(tx * 256 - leftWorld);
+        const sy = Math.round(ty * 256 - topWorld);
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, sx, sy, 256, 256);
+        } else {
+          ctx.strokeStyle = '#DCE6F5';
+          ctx.lineWidth = 0.5;
+          ctx.strokeRect(sx, sy, 256, 256);
+        }
+      }
+    }
+
+    // 2. 绘制打卡范围蓝圈 + 红针
+    if (targetLat !== null && targetLng !== null) {
+      const px = lngToWorldX(targetLng, zoom) - leftWorld;
+      const py = latToWorldY(targetLat, zoom) - topWorld;
+      const mpp = metersPerPixel(targetLat, zoom);
+      const rPx = Math.max(14, radiusMeters / mpp);
+
+      // 半透明蓝色范围圈
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
+      ctx.fill();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#2563EB';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      // 范围胶囊标签
+      const badgeY = Math.max(24, py - rPx - 2);
+      drawLabelPill(px, badgeY, '打卡范围 ' + radiusMeters + 'm', '#DCEBFF', '#2563EB', '#1D4ED8');
+
+      // 红色水滴定位针
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.beginPath();
+      ctx.arc(0, -14, 9, Math.PI * 0.85, Math.PI * 0.15, false);
+      ctx.lineTo(0, 0);
+      ctx.closePath();
+      ctx.fillStyle = '#EF4444';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, -14, 3.3, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.restore();
+
+      // 打卡点名称标签
+      drawLabelPill(px, py - 34, targetName || '公司打卡点', 'rgba(255,255,255,0.96)', '#E2E8F0', '#0F172A');
+    }
+
+    // 3. 绘制当前位置蓝点
+    if (currentLat !== null && currentLng !== null) {
+      const ux = lngToWorldX(currentLng, zoom) - leftWorld;
+      const uy = latToWorldY(currentLat, zoom) - topWorld;
+      ctx.beginPath();
+      ctx.arc(ux, uy, 14, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.22)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(ux, uy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#2563EB';
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      drawLabelPill(ux, uy + 22, '当前位置', 'rgba(255,255,255,0.95)', '#DCE6F5', '#1E293B');
+    }
+  }
+
+  // 拖动平移 + 点击选点
+  let dragging = false;
+  let moved = false;
+  let startX = 0, startY = 0;
+  let startCenterX = 0, startCenterY = 0;
+
+  function onDown(x, y) {
+    dragging = true;
+    moved = false;
+    startX = x; startY = y;
+    startCenterX = lngToWorldX(centerLng, zoom);
+    startCenterY = latToWorldY(centerLat, zoom);
+  }
+  function onMove(x, y) {
+    if (!dragging) return;
+    const dx = x - startX;
+    const dy = y - startY;
+    if (Math.hypot(dx, dy) > 8) moved = true;
+    centerLng = worldXToLng(startCenterX - dx, zoom);
+    centerLat = Math.max(-80, Math.min(80, worldYToLat(startCenterY - dy, zoom)));
+    render();
+  }
+  function onUp(x, y) {
+    if (!dragging) return;
+    dragging = false;
+    if (!moved) {
+      const cxWorld = lngToWorldX(centerLng, zoom);
+      const cyWorld = latToWorldY(centerLat, zoom);
+      const clickedLng = worldXToLng(cxWorld - width / 2 + x, zoom);
+      const clickedLat = worldYToLat(cyWorld - height / 2 + y, zoom);
+      targetLat = clickedLat;
+      targetLng = clickedLng;
+      render();
+      if (window.AndroidBridge && window.AndroidBridge.onTargetSelected) {
+        window.AndroidBridge.onTargetSelected(Number(clickedLat.toFixed(6)), Number(clickedLng.toFixed(6)));
+      }
+    }
+  }
+
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      onDown(t.clientX, t.clientY);
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 1) {
+      e.preventDefault();
+      const t = e.touches[0];
+      onMove(t.clientX, t.clientY);
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchend', (e) => {
+    const t = e.changedTouches[0];
+    if (t) onUp(t.clientX, t.clientY);
+  });
+
+  canvas.addEventListener('mousedown', (e) => onDown(e.clientX, e.clientY));
+  window.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
+  window.addEventListener('mouseup', (e) => onUp(e.clientX, e.clientY));
+
+  document.getElementById('btnZoomIn').addEventListener('click', () => {
+    zoom = Math.min(18, zoom + 1);
+    render();
+  });
+  document.getElementById('btnZoomOut').addEventListener('click', () => {
+    zoom = Math.max(11, zoom - 1);
+    render();
+  });
+
+  // 暴露给 Android Kotlin 调用的更新接口
+  window.updateMapState = function(tLat, tLng, radius, tName, cLat, cLng, recenter) {
+    if (typeof tLat === 'number' && !isNaN(tLat) && typeof tLng === 'number' && !isNaN(tLng)) {
+      targetLat = tLat;
+      targetLng = tLng;
+    }
+    if (typeof radius === 'number' && !isNaN(radius)) {
+      radiusMeters = Math.max(50, Math.min(5000, Math.round(radius)));
+    }
+    if (tName) targetName = tName;
+    if (typeof cLat === 'number' && !isNaN(cLat) && typeof cLng === 'number' && !isNaN(cLng)) {
+      currentLat = cLat;
+      currentLng = cLng;
+    }
+    if (recenter) {
+      if (targetLat !== null && targetLng !== null) {
+        centerLat = targetLat;
+        centerLng = targetLng;
+      } else if (currentLat !== null && currentLng !== null) {
+        centerLat = currentLat;
+        centerLng = currentLng;
+      }
+      // 根据范围大小自动调整缩放级别，确保蓝圈清晰完整
+      if (radiusMeters <= 250) zoom = 16;
+      else if (radiusMeters <= 600) zoom = 15;
+      else if (radiusMeters <= 1500) zoom = 14;
+      else zoom = 13;
+    }
+    render();
+  };
+
+  resize();
+})();
+</script>
+</body>
+</html>

@@ -12,10 +12,14 @@ import java.util.Locale
 
 data class AppConfig(
     val enabled: Boolean = true,
+    val clockInMode: String = "time", // "time" = 指定时间打卡, "location" = 指定地点打卡
     val morningTime: String = "08:55",
     val eveningTime: String = "18:00",
     val jitterMinutes: Int = 0,
-    val wifiSsids: String = "",
+    val targetLat: Double = Double.NaN, // GCJ-02 纬度
+    val targetLng: Double = Double.NaN, // GCJ-02 经度
+    val targetRadiusMeters: Int = 200,
+    val targetLocationName: String = "公司打卡点",
     val pinCode: String = "",
     val miniProgramName: String = "中资安全助手",
     val miniProgramShortName: String = "中资安",
@@ -45,7 +49,13 @@ data class AppConfig(
     val lastEveningRecordDate: String = "",
     val lastMorningSource: String = "",
     val lastEveningSource: String = ""
-)
+) {
+    fun hasTargetLocation(): Boolean {
+        return !targetLat.isNaN() && !targetLng.isNaN() &&
+            targetLat in -90.0..90.0 && targetLng in -180.0..180.0 &&
+            !(targetLat == 0.0 && targetLng == 0.0)
+    }
+}
 
 class ConfigManager(private val context: Context) {
     private val prefs: SharedPreferences =
@@ -69,12 +79,23 @@ class ConfigManager(private val context: Context) {
     }
 
     fun getConfig(): AppConfig {
+        val rawLat = prefs.getString("targetLat", "") ?: ""
+        val rawLng = prefs.getString("targetLng", "") ?: ""
+        val parsedLat = rawLat.toDoubleOrNull() ?: Double.NaN
+        val parsedLng = rawLng.toDoubleOrNull() ?: Double.NaN
+        val rawMode = prefs.getString("clockInMode", "time") ?: "time"
+        val safeMode = if (rawMode == "location") "location" else "time"
+
         return AppConfig(
             enabled = prefs.getBoolean("enabled", true),
+            clockInMode = safeMode,
             morningTime = prefs.getString("morningTime", "08:55") ?: "08:55",
             eveningTime = prefs.getString("eveningTime", "18:00") ?: "18:00",
-            jitterMinutes = prefs.getInt("jitterMinutes", 0),
-            wifiSsids = prefs.getString("wifiSsids", "") ?: "",
+            jitterMinutes = prefs.getInt("jitterMinutes", 0).coerceIn(0, 60),
+            targetLat = parsedLat,
+            targetLng = parsedLng,
+            targetRadiusMeters = prefs.getInt("targetRadiusMeters", 200).coerceIn(50, 5000),
+            targetLocationName = prefs.getString("targetLocationName", "公司打卡点") ?: "公司打卡点",
             pinCode = securePrefs.getString("pinCode", "") ?: "",
             miniProgramName = prefs.getString("miniProgramName", "中资安全助手") ?: "中资安全助手",
             miniProgramShortName = prefs.getString("miniProgramShortName", "中资安") ?: "中资安",
@@ -108,12 +129,18 @@ class ConfigManager(private val context: Context) {
     }
 
     fun saveConfig(cfg: AppConfig) {
+        val latStr = if (!cfg.targetLat.isNaN()) String.format(Locale.US, "%.6f", cfg.targetLat) else ""
+        val lngStr = if (!cfg.targetLng.isNaN()) String.format(Locale.US, "%.6f", cfg.targetLng) else ""
         prefs.edit()
             .putBoolean("enabled", cfg.enabled)
+            .putString("clockInMode", if (cfg.clockInMode == "location") "location" else "time")
             .putString("morningTime", cfg.morningTime)
             .putString("eveningTime", cfg.eveningTime)
-            .putInt("jitterMinutes", cfg.jitterMinutes)
-            .putString("wifiSsids", cfg.wifiSsids)
+            .putInt("jitterMinutes", cfg.jitterMinutes.coerceIn(0, 60))
+            .putString("targetLat", latStr)
+            .putString("targetLng", lngStr)
+            .putInt("targetRadiusMeters", cfg.targetRadiusMeters.coerceIn(50, 5000))
+            .putString("targetLocationName", cfg.targetLocationName.ifBlank { "公司打卡点" })
             .putString("miniProgramName", cfg.miniProgramName)
             .putString("miniProgramShortName", cfg.miniProgramShortName)
             .putBoolean("autoLockAfter", cfg.autoLockAfter)
@@ -161,43 +188,36 @@ class ConfigManager(private val context: Context) {
             val raw = prefs.getString("holiday_cache", "{}") ?: "{}"
             val obj = JSONObject(raw)
             obj.put(dateStr, isWorkday)
-            val keys = obj.keys().asSequence().toList().sorted()
-            if (keys.size > 14) {
-                for (i in 0 until keys.size - 14) {
-                    obj.remove(keys[i])
-                }
-            }
             prefs.edit().putString("holiday_cache", obj.toString()).apply()
         } catch (_: Exception) {}
     }
 
-    fun appendLog(level: String, msg: String) {
-        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
-        val line = "[$ts] [$level] $msg"
-        val arr = try {
-            JSONArray(prefs.getString("logs", "[]") ?: "[]")
-        } catch (_: Exception) {
-            JSONArray()
-        }
-        val next = JSONArray()
-        next.put(line)
-        for (i in 0 until minOf(arr.length(), 79)) {
-            next.put(arr.getString(i))
-        }
-        prefs.edit().putString("logs", next.toString()).apply()
+    fun appendLog(level: String, message: String) {
+        try {
+            val raw = prefs.getString("logs", "[]") ?: "[]"
+            val arr = JSONArray(raw)
+            val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
+            arr.put("[$ts] [$level] $message")
+            val trimmed = JSONArray()
+            val start = maxOf(0, arr.length() - 120)
+            for (i in start until arr.length()) {
+                trimmed.put(arr.getString(i))
+            }
+            prefs.edit().putString("logs", trimmed.toString()).apply()
+        } catch (_: Exception) {}
     }
 
     fun getLogsText(): String {
         return try {
-            val arr = JSONArray(prefs.getString("logs", "[]") ?: "[]")
-            if (arr.length() == 0) return "暂无日志"
+            val raw = prefs.getString("logs", "[]") ?: "[]"
+            val arr = JSONArray(raw)
             val sb = StringBuilder()
-            for (i in 0 until arr.length()) {
-                sb.append(arr.getString(i)).append("\n")
+            for (i in arr.length() - 1 downTo 0) {
+                sb.append(arr.getString(i)).append('\n')
             }
-            sb.toString().trim()
+            if (sb.isEmpty()) "暂无执行日志" else sb.toString().trim()
         } catch (_: Exception) {
-            "暂无日志"
+            "暂无执行日志"
         }
     }
 
@@ -206,12 +226,7 @@ class ConfigManager(private val context: Context) {
     }
 
     companion object {
-        fun todayStr(): String {
-            return SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
-        }
-
-        fun nowTimeStr(): String {
-            return SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
-        }
+        fun todayStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
+        fun nowTimeStr(): String = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
     }
 }

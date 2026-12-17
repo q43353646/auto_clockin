@@ -77,7 +77,6 @@ class ClockInWidgetProvider : AppWidgetProvider() {
 
             val views = RemoteViews(context.packageName, R.layout.widget_clockin)
 
-            // 整体卡片底图 + 吉祥物表情切换
             if (hasFailure) {
                 views.setImageViewResource(R.id.ivWidgetBg, R.drawable.bg_widget_art_warning)
                 views.setImageViewResource(R.id.ivWidgetMascot, R.drawable.ic_widget_mascot_alert)
@@ -90,7 +89,6 @@ class ClockInWidgetProvider : AppWidgetProvider() {
                 views.setViewVisibility(R.id.tvWidgetAlertBadge, View.GONE)
             }
 
-            // 守护总开关
             if (cfg.enabled) {
                 views.setInt(R.id.btnWidgetGuardToggle, "setBackgroundResource", R.drawable.bg_widget_toggle_on)
                 views.setTextViewText(R.id.tvWidgetGuardLabel, "守护开")
@@ -99,9 +97,21 @@ class ClockInWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.tvWidgetGuardLabel, "守护关")
             }
 
-            // 上班子卡
-            val mPlanned = cfg.todayMorningTargetTime.ifBlank { cfg.morningTime }
-            views.setTextViewText(R.id.tvMorningPlanned, "计划 $mPlanned")
+            val isLocationMode = cfg.clockInMode == "location"
+            val mPlanLabel = if (isLocationMode) {
+                val (ms, me) = LocationFenceHelper.calcLocationWindow("morning", cfg.morningTime)
+                "围栏 $ms-$me"
+            } else {
+                "计划 ${cfg.todayMorningTargetTime.ifBlank { cfg.morningTime }}"
+            }
+            val ePlanLabel = if (isLocationMode) {
+                val (es, ee) = LocationFenceHelper.calcLocationWindow("evening", cfg.eveningTime)
+                "围栏 $es-$ee"
+            } else {
+                "计划 ${cfg.todayEveningTargetTime.ifBlank { cfg.eveningTime }}"
+            }
+
+            views.setTextViewText(R.id.tvMorningPlanned, mPlanLabel)
             bindSubCard(
                 views = views,
                 boxId = R.id.boxMorning,
@@ -115,9 +125,7 @@ class ClockInWidgetProvider : AppWidgetProvider() {
                 guardEnabled = cfg.enabled
             )
 
-            // 下班子卡
-            val ePlanned = cfg.todayEveningTargetTime.ifBlank { cfg.eveningTime }
-            views.setTextViewText(R.id.tvEveningPlanned, "计划 $ePlanned")
+            views.setTextViewText(R.id.tvEveningPlanned, ePlanLabel)
             bindSubCard(
                 views = views,
                 boxId = R.id.boxEvening,
@@ -131,7 +139,6 @@ class ClockInWidgetProvider : AppWidgetProvider() {
                 guardEnabled = cfg.enabled
             )
 
-            // 点击卡片主体打开 App
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
@@ -143,7 +150,6 @@ class ClockInWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widgetRoot, openAppPi)
 
-            // 点击右上角守护开关直接切换总开关
             val toggleIntent = Intent(context, ClockInWidgetProvider::class.java).apply {
                 action = ACTION_TOGGLE_GUARD
             }

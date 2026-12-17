@@ -1,9 +1,8 @@
 package com.zhongzi.autoclockin
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.TimePickerDialog
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,8 +12,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.MotionEvent
 import android.view.View
-import android.widget.Button
+import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,19 +32,32 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.materialswitch.MaterialSwitch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private lateinit var cm: ConfigManager
     private lateinit var tvStatusSummary: TextView
 
     private lateinit var tvStepBasicStatus: TextView
-    private lateinit var btnStepBasic: Button
+    private lateinit var btnStepBasic: TextView
     private lateinit var tvStepBatteryStatus: TextView
-    private lateinit var btnStepBattery: Button
+    private lateinit var btnStepBattery: TextView
     private lateinit var tvStepSecureStatus: TextView
-    private lateinit var btnWirelessAuth: Button
-    private lateinit var tvStepWifiStatus: TextView
+    private lateinit var btnWirelessAuth: TextView
+    private lateinit var tvStepLocationStatus: TextView
+    private lateinit var btnTestLocation: TextView
 
     private lateinit var layoutManualPair: LinearLayout
     private lateinit var tvManualPairToggle: TextView
@@ -46,11 +65,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPairCode: EditText
 
     private lateinit var cbEnabled: MaterialSwitch
+    private lateinit var tabModeTime: TextView
+    private lateinit var tabModeLocation: TextView
+    private lateinit var layoutLocationFenceConfig: LinearLayout
+    private lateinit var webMap: WebView
+    private lateinit var tvTargetCoords: TextView
+    private lateinit var etRadiusMeters: EditText
     private lateinit var tvMorningTimeValue: TextView
     private lateinit var tvEveningTimeValue: TextView
+    private lateinit var tvMorningWindowPill: TextView
+    private lateinit var tvEveningWindowPill: TextView
+    private lateinit var rowJitter: LinearLayout
     private lateinit var etJitter: EditText
-    private lateinit var etWifiSsids: EditText
+
     private lateinit var etPin: EditText
+    private lateinit var btnTogglePinVisibility: TextView
     private lateinit var cbAutoLock: MaterialSwitch
     private lateinit var cbActiveCountdown: MaterialSwitch
     private lateinit var cbPocketTouchShield: MaterialSwitch
@@ -70,15 +99,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etClickY: EditText
     private lateinit var tvLogs: TextView
 
+    private var selectedMode = "time"
     private var selectedMorningTime = "08:55"
     private var selectedEveningTime = "18:00"
+    private var selectedTargetLat = Double.NaN
+    private var selectedTargetLng = Double.NaN
+    private var selectedTargetName = "公司打卡点"
+    private var lastCurrentLat = Double.NaN
+    private var lastCurrentLng = Double.NaN
+    private var mapLoaded = false
+    private var pinVisible = false
+    private var liveLocationJob: Job? = null
+    private var hasAutoCenteredOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         cm = ConfigManager(this)
 
-        // 修复 Android 15 全面屏状态栏与顶部标题重叠
+        // 适配 Android 15 状态栏安全区
         val header = findViewById<View>(R.id.headerContainer)
         val baseTopPad = header.paddingTop
         ViewCompat.setOnApplyWindowInsetsListener(header) { v, insets ->
@@ -87,6 +126,35 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
+        bindViews()
+        setupMapWebView()
+        loadConfigIntoUi()
+        KeepAliveService.start(this)
+        AlarmScheduler.scheduleAll(this)
+        bindActions()
+        requestPostNotificationIfNeeded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+        ClockInWidgetProvider.updateAllWidgets(this)
+        if (selectedMode == "location") {
+            startForegroundLocationPolling()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopForegroundLocationPolling()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        uiScope.cancel()
+    }
+
+    private fun bindViews() {
         tvStatusSummary = findViewById(R.id.tvStatusSummary)
         tvStepBasicStatus = findViewById(R.id.tvStepBasicStatus)
         btnStepBasic = findViewById(R.id.btnStepBasic)
@@ -94,7 +162,8 @@ class MainActivity : AppCompatActivity() {
         btnStepBattery = findViewById(R.id.btnStepBattery)
         tvStepSecureStatus = findViewById(R.id.tvStepSecureStatus)
         btnWirelessAuth = findViewById(R.id.btnWirelessAuth)
-        tvStepWifiStatus = findViewById(R.id.tvStepWifiStatus)
+        tvStepLocationStatus = findViewById(R.id.tvStepLocationStatus)
+        btnTestLocation = findViewById(R.id.btnTestLocation)
 
         layoutManualPair = findViewById(R.id.layoutManualPair)
         tvManualPairToggle = findViewById(R.id.tvManualPairToggle)
@@ -102,11 +171,21 @@ class MainActivity : AppCompatActivity() {
         etPairCode = findViewById(R.id.etPairCode)
 
         cbEnabled = findViewById(R.id.cbEnabled)
+        tabModeTime = findViewById(R.id.tabModeTime)
+        tabModeLocation = findViewById(R.id.tabModeLocation)
+        layoutLocationFenceConfig = findViewById(R.id.layoutLocationFenceConfig)
+        webMap = findViewById(R.id.webMap)
+        tvTargetCoords = findViewById(R.id.tvTargetCoords)
+        etRadiusMeters = findViewById(R.id.etRadiusMeters)
         tvMorningTimeValue = findViewById(R.id.tvMorningTimeValue)
         tvEveningTimeValue = findViewById(R.id.tvEveningTimeValue)
+        tvMorningWindowPill = findViewById(R.id.tvMorningWindowPill)
+        tvEveningWindowPill = findViewById(R.id.tvEveningWindowPill)
+        rowJitter = findViewById(R.id.rowJitter)
         etJitter = findViewById(R.id.etJitter)
-        etWifiSsids = findViewById(R.id.etWifiSsids)
+
         etPin = findViewById(R.id.etPin)
+        btnTogglePinVisibility = findViewById(R.id.btnTogglePinVisibility)
         cbAutoLock = findViewById(R.id.cbAutoLock)
         cbActiveCountdown = findViewById(R.id.cbActiveCountdown)
         cbPocketTouchShield = findViewById(R.id.cbPocketTouchShield)
@@ -125,11 +204,57 @@ class MainActivity : AppCompatActivity() {
         etClickX = findViewById(R.id.etClickX)
         etClickY = findViewById(R.id.etClickY)
         tvLogs = findViewById(R.id.tvLogs)
+    }
 
-        loadConfigIntoUi()
-        KeepAliveService.start(this)
-        AlarmScheduler.scheduleAll(this)
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    private fun setupMapWebView() {
+        webMap.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        webMap.setOnTouchListener { v, event ->
+            if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
+                v.parent.requestDisallowInterceptTouchEvent(true)
+            } else if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
+                v.parent.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+        }
+        webMap.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onTargetSelected(lat: Double, lng: Double) {
+                runOnUiThread {
+                    selectedTargetLat = lat
+                    selectedTargetLng = lng
+                    updateTargetCoordsText()
+                    Toast.makeText(this@MainActivity, "已选中打卡点，记得点击下方「保存配置」", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, "AndroidBridge")
+        webMap.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                mapLoaded = true
+                pushStateToMap(recenter = true)
+            }
+        }
+        webMap.loadUrl("file:///android_asset/map_picker.html")
+    }
 
+    private fun pushStateToMap(recenter: Boolean) {
+        if (!mapLoaded) return
+        val tLatJs = if (!selectedTargetLat.isNaN()) String.format(Locale.US, "%.6f", selectedTargetLat) else "null"
+        val tLngJs = if (!selectedTargetLng.isNaN()) String.format(Locale.US, "%.6f", selectedTargetLng) else "null"
+        val cLatJs = if (!lastCurrentLat.isNaN()) String.format(Locale.US, "%.6f", lastCurrentLat) else "null"
+        val cLngJs = if (!lastCurrentLng.isNaN()) String.format(Locale.US, "%.6f", lastCurrentLng) else "null"
+        val radius = etRadiusMeters.text.toString().trim().toIntOrNull()?.coerceIn(50, 5000) ?: 200
+        val safeName = selectedTargetName.replace("'", "\\'")
+        val js = "window.updateMapState($tLatJs, $tLngJs, $radius, '$safeName', $cLatJs, $cLngJs, $recenter);"
+        webMap.evaluateJavascript(js, null)
+    }
+
+    private fun bindActions() {
         findViewById<View>(R.id.btnTutorial).setOnClickListener { showTutorialDialog() }
 
         btnStepBasic.setOnClickListener { guideBasicPermissions() }
@@ -142,42 +267,56 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
         btnWirelessAuth.setOnClickListener { startWirelessPairingGuide() }
-        findViewById<Button>(R.id.btnLocationWifi).setOnClickListener {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 101)
-            } else {
-                val ssid = ClockInExecutor.getCurrentWifiSsid(this)
-                if (ssid.isNotEmpty()) {
-                    tvStepWifiStatus.text = "当前 Wi-Fi：$ssid"
-                    tvStepWifiStatus.setTextColor(Color.parseColor("#166534"))
-                    Toast.makeText(this, "当前 Wi-Fi: $ssid", Toast.LENGTH_LONG).show()
-                } else {
-                    tvStepWifiStatus.text = "未读到 Wi-Fi（请连 Wi-Fi 并开定位）"
-                    tvStepWifiStatus.setTextColor(Color.parseColor("#DC2626"))
-                    Toast.makeText(this, "未读到 Wi-Fi SSID（请确认已连 Wi-Fi 且定位开关已打开）", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-        findViewById<Button>(R.id.btnManualPairRun).setOnClickListener { runManualWirelessPairing() }
+        btnTestLocation.setOnClickListener { testCurrentLocation(setAsTarget = false) }
+        findViewById<View>(R.id.btnLocateMe).setOnClickListener { testCurrentLocation(setAsTarget = true) }
+        findViewById<View>(R.id.btnEditCoords).setOnClickListener { showManualCoordDialog() }
+        findViewById<View>(R.id.btnManualPairRun).setOnClickListener { runManualWirelessPairing() }
 
-        findViewById<LinearLayout>(R.id.btnPickMorning).setOnClickListener {
+        tabModeTime.setOnClickListener { applyModeUi("time") }
+        tabModeLocation.setOnClickListener { applyModeUi("location") }
+
+        findViewById<View>(R.id.btnRadiusMinus).setOnClickListener { adjustRadius(-50) }
+        findViewById<View>(R.id.btnRadiusPlus).setOnClickListener { adjustRadius(50) }
+        etRadiusMeters.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                pushStateToMap(recenter = false)
+            }
+        })
+
+        findViewById<View>(R.id.btnPickMorning).setOnClickListener {
             showTimePicker(selectedMorningTime) { picked ->
                 selectedMorningTime = picked
                 tvMorningTimeValue.text = picked
+                updateWindowPills()
             }
         }
-        findViewById<LinearLayout>(R.id.btnPickEvening).setOnClickListener {
+        findViewById<View>(R.id.btnPickEvening).setOnClickListener {
             showTimePicker(selectedEveningTime) { picked ->
                 selectedEveningTime = picked
                 tvEveningTimeValue.text = picked
+                updateWindowPills()
             }
         }
-        findViewById<LinearLayout>(R.id.btnToggleManualPair).setOnClickListener {
+
+        btnTogglePinVisibility.setOnClickListener {
+            pinVisible = !pinVisible
+            etPin.inputType = if (pinVisible) {
+                InputType.TYPE_CLASS_NUMBER
+            } else {
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            }
+            etPin.setSelection(etPin.text.length)
+            btnTogglePinVisibility.text = if (pinVisible) "隐藏" else "显示"
+        }
+
+        findViewById<View>(R.id.btnToggleManualPair).setOnClickListener {
             val showing = layoutManualPair.visibility == View.VISIBLE
             layoutManualPair.visibility = if (showing) View.GONE else View.VISIBLE
             tvManualPairToggle.text = if (showing) "展开 ▼" else "收起 ▲"
         }
-        findViewById<LinearLayout>(R.id.btnToggleAdvanced).setOnClickListener {
+        findViewById<View>(R.id.btnToggleAdvanced).setOnClickListener {
             val showing = layoutAdvanced.visibility == View.VISIBLE
             layoutAdvanced.visibility = if (showing) View.GONE else View.VISIBLE
             tvAdvancedToggle.text = if (showing) "展开 ▼" else "收起 ▲"
@@ -194,55 +333,220 @@ class MainActivity : AppCompatActivity() {
             cm.saveConfig(cm.getConfig().copy(enablePocketTouchShield = checked))
         }
 
-        findViewById<Button>(R.id.btnSave).setOnClickListener { saveUiToConfig() }
-        findViewById<Button>(R.id.btnTestMorning).setOnClickListener { runManualTest("morning") }
-        findViewById<Button>(R.id.btnTestEvening).setOnClickListener { runManualTest("evening") }
-        findViewById<Button>(R.id.btnRefreshLogs).setOnClickListener { refreshStatus() }
-        findViewById<Button>(R.id.btnClearLogs).setOnClickListener {
+        findViewById<View>(R.id.btnSave).setOnClickListener { saveUiToConfig() }
+        findViewById<View>(R.id.btnTestMorning).setOnClickListener { runManualTest("morning") }
+        findViewById<View>(R.id.btnTestEvening).setOnClickListener { runManualTest("evening") }
+        findViewById<View>(R.id.btnRefreshLogs).setOnClickListener { refreshStatus() }
+        findViewById<View>(R.id.btnClearLogs).setOnClickListener {
             cm.clearLogs()
             refreshStatus()
         }
-
-        requestPostNotificationIfNeeded()
     }
 
-    override fun onResume() {
-        super.onResume()
-        refreshStatus()
-        ClockInWidgetProvider.updateAllWidgets(this)
+    private fun adjustRadius(delta: Int) {
+        val cur = etRadiusMeters.text.toString().trim().toIntOrNull() ?: 200
+        val next = (cur + delta).coerceIn(50, 5000)
+        etRadiusMeters.setText(next.toString())
+        pushStateToMap(recenter = true)
     }
 
-    private fun requestPinClockInWidget() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mgr = AppWidgetManager.getInstance(this)
-            val provider = ComponentName(this, ClockInWidgetProvider::class.java)
-            if (mgr.isRequestPinAppWidgetSupported) {
-                val ok = mgr.requestPinAppWidget(provider, null, null)
-                if (ok) {
-                    Toast.makeText(this, "请在弹窗中确认添加到桌面", Toast.LENGTH_SHORT).show()
-                    return
+    private fun applyModeUi(mode: String) {
+        selectedMode = if (mode == "location") "location" else "time"
+        val isLoc = selectedMode == "location"
+        if (isLoc) {
+            tabModeLocation.setBackgroundResource(R.drawable.bg_pill_blue_solid)
+            tabModeLocation.setTextColor(Color.WHITE)
+            tabModeTime.background = null
+            tabModeTime.setTextColor(Color.parseColor("#64748B"))
+        } else {
+            tabModeTime.setBackgroundResource(R.drawable.bg_pill_blue_solid)
+            tabModeTime.setTextColor(Color.WHITE)
+            tabModeLocation.background = null
+            tabModeLocation.setTextColor(Color.parseColor("#64748B"))
+        }
+        layoutLocationFenceConfig.visibility = if (isLoc) View.VISIBLE else View.GONE
+        tvMorningWindowPill.visibility = if (isLoc) View.VISIBLE else View.GONE
+        tvEveningWindowPill.visibility = if (isLoc) View.VISIBLE else View.GONE
+        rowJitter.visibility = if (isLoc) View.GONE else View.VISIBLE
+        updateWindowPills()
+        if (isLoc) {
+            pushStateToMap(recenter = true)
+            startForegroundLocationPolling()
+        } else {
+            stopForegroundLocationPolling()
+        }
+    }
+
+    private fun updateWindowPills() {
+        val (ms, me) = LocationFenceHelper.calcLocationWindow("morning", selectedMorningTime)
+        val (es, ee) = LocationFenceHelper.calcLocationWindow("evening", selectedEveningTime)
+        tvMorningWindowPill.text = "$ms-$me"
+        tvEveningWindowPill.text = "$es-$ee"
+    }
+
+    private fun updateTargetCoordsText() {
+        if (!selectedTargetLat.isNaN() && !selectedTargetLng.isNaN()) {
+            tvTargetCoords.text = String.format(
+                Locale.US,
+                "%s：%.5f, %.5f",
+                selectedTargetName,
+                selectedTargetLat,
+                selectedTargetLng
+            )
+            tvTargetCoords.setTextColor(Color.parseColor("#334155"))
+        } else {
+            tvTargetCoords.text = "打卡点：未设置（点击地图或一键定位）"
+            tvTargetCoords.setTextColor(Color.parseColor("#64748B"))
+        }
+    }
+
+    private fun startForegroundLocationPolling() {
+        if (liveLocationJob?.isActive == true) return
+        if (!LocationFenceHelper.hasLocationPermission(this)) return
+        liveLocationJob = uiScope.launch {
+            while (isActive && selectedMode == "location") {
+                val loc = withContext(Dispatchers.Default) {
+                    LocationFenceHelper.fetchCurrentLocationGcj02(applicationContext, timeoutMs = 4500L)
                 }
+                if (loc != null) {
+                    lastCurrentLat = loc.lat
+                    lastCurrentLng = loc.lng
+                    val shouldRecenter = !hasAutoCenteredOnce && selectedTargetLat.isNaN()
+                    if (!hasAutoCenteredOnce) hasAutoCenteredOnce = true
+                    pushStateToMap(recenter = shouldRecenter)
+                    updateLocationStatusPreview()
+                }
+                delay(5000L)
             }
         }
-        Toast.makeText(this, "请在桌面长按空白处 → 原子组件 → 最底部「安卓微件」中添加「我来帮你打卡」", Toast.LENGTH_LONG).show()
+    }
+
+    private fun stopForegroundLocationPolling() {
+        liveLocationJob?.cancel()
+        liveLocationJob = null
+    }
+
+    private fun updateLocationStatusPreview() {
+        val radius = etRadiusMeters.text.toString().trim().toIntOrNull()?.coerceIn(50, 5000) ?: 200
+        if (!selectedTargetLat.isNaN() && !selectedTargetLng.isNaN() && !lastCurrentLat.isNaN() && !lastCurrentLng.isNaN()) {
+            val dist = LocationFenceHelper.distanceMeters(lastCurrentLat, lastCurrentLng, selectedTargetLat, selectedTargetLng)
+            val inRange = dist <= radius
+            tvStepLocationStatus.text = if (inRange) {
+                "当前距离公司 ${dist}m（范围内）"
+            } else {
+                "当前距离公司 ${dist}m（超出 ${radius}m 范围）"
+            }
+            tvStepLocationStatus.setTextColor(Color.parseColor(if (inRange) "#16A34A" else "#DC2626"))
+        } else if (!lastCurrentLat.isNaN() && !lastCurrentLng.isNaN()) {
+            tvStepLocationStatus.text = String.format(Locale.US, "当前定位 (%.5f, %.5f)", lastCurrentLat, lastCurrentLng)
+            tvStepLocationStatus.setTextColor(Color.parseColor("#16A34A"))
+        }
+    }
+
+    private fun testCurrentLocation(setAsTarget: Boolean) {
+        if (!LocationFenceHelper.hasLocationPermission(this)) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                101
+            )
+            return
+        }
+        tvStepLocationStatus.text = "正在获取当前位置..."
+        tvStepLocationStatus.setTextColor(Color.parseColor("#2563EB"))
+
+        uiScope.launch {
+            val loc = withContext(Dispatchers.Default) {
+                LocationFenceHelper.fetchCurrentLocationGcj02(applicationContext, timeoutMs = 8000L)
+            }
+            if (loc == null) {
+                tvStepLocationStatus.text = "定位失败，请检查系统定位开关"
+                tvStepLocationStatus.setTextColor(Color.parseColor("#DC2626"))
+                Toast.makeText(this@MainActivity, "未能获取当前位置，请打开手机定位开关后重试", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            lastCurrentLat = loc.lat
+            lastCurrentLng = loc.lng
+            if (setAsTarget) {
+                selectedTargetLat = loc.lat
+                selectedTargetLng = loc.lng
+                updateTargetCoordsText()
+                Toast.makeText(this@MainActivity, "已将当前位置设为打卡点，记得点「保存配置」", Toast.LENGTH_SHORT).show()
+            }
+            pushStateToMap(recenter = true)
+
+            val radius = etRadiusMeters.text.toString().trim().toIntOrNull()?.coerceIn(50, 5000) ?: 200
+            if (!selectedTargetLat.isNaN() && !selectedTargetLng.isNaN()) {
+                val dist = LocationFenceHelper.distanceMeters(loc.lat, loc.lng, selectedTargetLat, selectedTargetLng)
+                val inRange = dist <= radius
+                tvStepLocationStatus.text = if (inRange) {
+                    "当前距离公司 ${dist}m（范围内）"
+                } else {
+                    "当前距离公司 ${dist}m（超出 ${radius}m 范围）"
+                }
+                tvStepLocationStatus.setTextColor(Color.parseColor(if (inRange) "#16A34A" else "#DC2626"))
+            } else {
+                tvStepLocationStatus.text = String.format(Locale.US, "定位成功 (%.5f, %.5f)", loc.lat, loc.lng)
+                tvStepLocationStatus.setTextColor(Color.parseColor("#16A34A"))
+            }
+        }
+    }
+
+    private fun showManualCoordDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etName = EditText(this).apply {
+            hint = "地点名称（如 公司打卡点）"
+            setText(selectedTargetName)
+        }
+        val etLatLng = EditText(this).apply {
+            hint = "纬度,经度（GCJ-02，如 39.9087,116.3975）"
+            if (!selectedTargetLat.isNaN() && !selectedTargetLng.isNaN()) {
+                setText(String.format(Locale.US, "%.6f,%.6f", selectedTargetLat, selectedTargetLng))
+            }
+        }
+        box.addView(etName)
+        box.addView(etLatLng)
+
+        AlertDialog.Builder(this)
+            .setTitle("手动设置打卡地点")
+            .setView(box)
+            .setPositiveButton("确定") { _, _ ->
+                val name = etName.text.toString().trim().ifEmpty { "公司打卡点" }
+                val parts = etLatLng.text.toString().trim().replace("，", ",").split(",")
+                val lat = parts.getOrNull(0)?.trim()?.toDoubleOrNull()
+                val lng = parts.getOrNull(1)?.trim()?.toDoubleOrNull()
+                if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                    selectedTargetName = name
+                    selectedTargetLat = lat
+                    selectedTargetLng = lng
+                    updateTargetCoordsText()
+                    pushStateToMap(recenter = true)
+                    Toast.makeText(this, "已更新地图坐标，记得点击「保存配置」", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "坐标格式有误，请输入：纬度,经度", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showTutorialDialog() {
         val guide = """
-            【1. 首次权限配置（按首页 ①→②→③→④ 顺序）】
-            ① 点「应用管理」进入系统应用详情页：先点右上角「•••」开启「允许受限设置」（不解除受限无法开悬浮窗），顺手把「电池/耗电管理」设为无限制与允许后台高耗电；
-            ② 点「基础权限」依次允许通知、悬浮窗、定位权限；
-            ③ 点「无线调试永久授权」，按提示开启无线调试并在通知栏输入 6 位配对码即可（仅需做一次，重启手机永久有效，之后可关闭无线调试，也完全不需要手动开无障碍）；
-            ④ 连上公司 Wi-Fi 后点「测 Wi-Fi」，把名称填到下方配置里并保存。
+            【1. 首次配置（按首页 1→2→3→4 顺序）】
+            1. 点「应用管理」：右上角「•••」开启「允许受限设置」，并把权限里的「锁屏显示 / 后台弹出界面」打开、电池设为无限制；
+            2. 点「基础权限」：依次允许通知、悬浮窗、定位（若使用指定地点打卡，建议在系统位置权限中选「始终允许」）；
+            3. 点「无线调试永久授权」：配对一次重启永久生效，完全不需要手动开无障碍；
+            4. 在地图上点「一键定位当前位置」或直接点击地图设置公司打卡点，再点「测定位」确认距离正常。
 
-            【2. 把打卡小程序放到桌面（必做）】
-            打开微信 → 进入「中资安全助手」小程序 → 点右上角「•••」→ 选择「添加到桌面」。
+            【2. 两种打卡模式】
+            • 指定时间打卡：到达设定时间自动校验当前位置（在范围内则打卡，不在范围内静默跳过）；
+            • 指定地点打卡：工作日仅在「上班前 1 小时」和「下班后 1 小时」窗口内低耗电监听位置，首次进入打卡范围立即自动打卡并停止定位。
 
-            【3. 国产手机后台保活（vivo / OriginOS 推荐）】
-            应用详情页 → 权限：开启「锁屏显示」与「后台弹出界面」（熄屏定时自动亮屏必开）；电池/耗电管理 → 勾选「允许后台高耗电」。
-
-            【4. 随时中止运行中的任务】
-            任务运行期间，随时按一下手机侧边任意「音量键」（音量+ / 音量-）即可立刻中止（通知栏也保留了备用停止按钮）；开启「口袋防误触护盾」后，打卡期间屏幕物理触摸会被自动拦截，避免在兜里误触。
+            【3. 随时中止运行中的任务】
+            打卡执行期间，按手机侧边任意「音量键」即可立刻中止。
         """.trimIndent()
 
         AlertDialog.Builder(this)
@@ -266,20 +570,38 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        val locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!locOk) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 101)
+        if (!LocationFenceHelper.hasLocationPermission(this)) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                101
+            )
             return
         }
-        Toast.makeText(this, "通知、悬浮窗、定位权限已全部开启", Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !LocationFenceHelper.hasBackgroundLocationPermission(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("建议开启「始终允许」后台定位")
+                .setMessage("熄屏状态下进行位置围栏监听与位置校验需要后台定位权限，请在接下来的系统页选择「始终允许」。")
+                .setPositiveButton("去设置") { _, _ ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    } else {
+                        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 102)
+                    }
+                }
+                .setNegativeButton("稍后", null)
+                .show()
+            return
+        }
+        Toast.makeText(this, "通知、悬浮窗、后台定位权限已全部就绪", Toast.LENGTH_SHORT).show()
     }
 
     private fun showTimePicker(currentHHMM: String, onPicked: (String) -> Unit) {
         val parts = currentHHMM.split(":")
         val h = parts.getOrNull(0)?.toIntOrNull() ?: 8
-        val m = parts.getOrNull(1)?.toIntOrNull() ?: 45
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: 55
         TimePickerDialog(this, { _, hourOfDay, minute ->
-            onPicked(String.format("%02d:%02d", hourOfDay, minute))
+            onPicked(String.format(Locale.CHINA, "%02d:%02d", hourOfDay, minute))
         }, h, m, true).show()
     }
 
@@ -290,36 +612,32 @@ class MainActivity : AppCompatActivity() {
             window.decorView.postDelayed({ refreshStatus() }, 800)
             return
         }
-
         if (!WirelessAdbHelper.isWirelessAdbSupported()) {
             AlertDialog.Builder(this)
                 .setTitle("当前系统低于 Android 12")
                 .setMessage(
                     "本机免电脑无线调试配对需要 Android 12 及以上系统。\n\n" +
-                        "您可以用电脑 USB 连接手机后执行一次：\n" +
+                        "可用电脑 USB 连接后执行一次：\n" +
                         "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
                 )
                 .setPositiveButton("知道了", null)
                 .show()
             return
         }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPostNotificationIfNeeded()
-            Toast.makeText(this, "请先完成第 ② 步开启通知权限，才能在通知栏输入 6 位配对码", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请先完成第 2 步开启通知权限", Toast.LENGTH_LONG).show()
             return
         }
-
         AlertDialog.Builder(this)
-            .setTitle("一键无线调试永久授权（仅需一次）")
+            .setTitle("一键无线调试永久授权")
             .setMessage(
-                "操作步骤（请确保手机已连 Wi-Fi）：\n" +
-                    "1. 点下方按钮进入「开发者选项」\n" +
-                    "2. 打开「无线调试」→ 点「使用配对码配对设备」（保持弹窗别关）\n" +
-                    "3. 下拉顶部通知栏，在「发现配对服务」通知里直接输入 6 位配对码发送即可\n\n" +
-                    "授权成功后重启手机永久有效，之后可随时关闭无线调试。"
+                "操作步骤（请先连接 Wi-Fi）：\n" +
+                    "1. 点下方进入「开发者选项」\n" +
+                    "2. 打开「无线调试」→ 点「使用配对码配对设备」\n" +
+                    "3. 下拉通知栏，在「发现配对服务」通知里直接输入 6 位配对码即可"
             )
             .setPositiveButton("开始监听并去开发者选项") { _, _ ->
                 WirelessPairingService.start(this)
@@ -344,10 +662,10 @@ class MainActivity : AppCompatActivity() {
         val port = etPairPort.text.toString().trim().toIntOrNull() ?: -1
         val code = etPairCode.text.toString().trim()
         if (port !in 1..65535 || code.length != 6) {
-            Toast.makeText(this, "请输入正确的 5 位配对端口和 6 位配对码", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请输入正确的配对端口和 6 位配对码", Toast.LENGTH_SHORT).show()
             return
         }
-        Toast.makeText(this, "正在配对并执行永久授权，请稍候...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "正在配对并执行永久授权...", Toast.LENGTH_SHORT).show()
         WirelessAdbHelper.pairAndGrantAsync(this, port, code) { ok, msg ->
             runOnUiThread {
                 refreshStatus()
@@ -370,15 +688,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadConfigIntoUi() {
         val cfg = AlarmScheduler.ensureTodayTargets(cm)
-        val today = ConfigManager.todayStr()
+        selectedMode = cfg.clockInMode
         selectedMorningTime = cfg.morningTime
         selectedEveningTime = cfg.eveningTime
+        selectedTargetLat = cfg.targetLat
+        selectedTargetLng = cfg.targetLng
+        selectedTargetName = cfg.targetLocationName
+
         tvMorningTimeValue.text = cfg.morningTime
         tvEveningTimeValue.text = cfg.eveningTime
-
-        cbEnabled.isChecked = cfg.enabled
+        etRadiusMeters.setText(cfg.targetRadiusMeters.toString())
         etJitter.setText(cfg.jitterMinutes.toString())
-        etWifiSsids.setText(cfg.wifiSsids)
+        cbEnabled.isChecked = cfg.enabled
         etPin.setText(cfg.pinCode)
         cbAutoLock.isChecked = cfg.autoLockAfter
         cbActiveCountdown.isChecked = cfg.useActiveCountdown
@@ -395,15 +716,28 @@ class MainActivity : AppCompatActivity() {
         etPinDigitGapMs.setText(cfg.pinDigitGapMs.toString())
         etClickX.setText(cfg.fallbackClickXRatio.toString())
         etClickY.setText(cfg.fallbackClickYRatio.toString())
+
+        applyModeUi(selectedMode)
+        updateTargetCoordsText()
+        pushStateToMap(recenter = true)
     }
 
     private fun saveUiToConfig() {
+        val radius = etRadiusMeters.text.toString().trim().toIntOrNull()?.coerceIn(50, 5000) ?: 200
+        if (selectedMode == "location" && (selectedTargetLat.isNaN() || selectedTargetLng.isNaN())) {
+            Toast.makeText(this, "请先在地图上点击或「一键定位当前位置」设置打卡点", Toast.LENGTH_LONG).show()
+            return
+        }
         val old = cm.getConfig()
         val updated = old.copy(
+            clockInMode = selectedMode,
             morningTime = selectedMorningTime,
             eveningTime = selectedEveningTime,
             jitterMinutes = etJitter.text.toString().trim().toIntOrNull()?.coerceIn(0, 60) ?: 0,
-            wifiSsids = etWifiSsids.text.toString().trim(),
+            targetLat = selectedTargetLat,
+            targetLng = selectedTargetLng,
+            targetRadiusMeters = radius,
+            targetLocationName = selectedTargetName.ifBlank { "公司打卡点" },
             pinCode = etPin.text.toString().trim(),
             miniProgramName = etMpName.text.toString().trim().ifEmpty { "中资安全助手" },
             autoLockAfter = cbAutoLock.isChecked,
@@ -426,17 +760,26 @@ class MainActivity : AppCompatActivity() {
         if (updated.enabled) KeepAliveService.start(this)
         ClockInWidgetProvider.updateAllWidgets(this)
         refreshStatus()
-        Toast.makeText(this, "配置已保存并更新今日计划", Toast.LENGTH_SHORT).show()
+        pushStateToMap(recenter = true)
+        Toast.makeText(this, "配置已保存并生效", Toast.LENGTH_SHORT).show()
+        if (selectedMode == "location" && !LocationFenceHelper.hasBackgroundLocationPermission(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("请确认已开启「始终允许」定位")
+                .setMessage("指定地点打卡在熄屏监听围栏时需要后台定位权限，否则 Android 15 会拦截后台定位服务。")
+                .setPositiveButton("去应用权限设置") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("稍后", null)
+                .show()
+        }
     }
 
     private fun runManualTest(mode: String) {
         if (ClockInAccessibilityService.instance == null && !WirelessAdbHelper.hasWriteSecureSettings(this)) {
             AlertDialog.Builder(this)
                 .setTitle("尚未完成永久授权")
-                .setMessage("请先完成首页第 ③ 步【无线调试永久授权】（免装其他 App，仅需一次）。")
-                .setPositiveButton("去授权") { _, _ ->
-                    startWirelessPairingGuide()
-                }
+                .setMessage("请先完成首页第 3 步【无线调试永久授权】。")
+                .setPositiveButton("去授权") { _, _ -> startWirelessPairingGuide() }
                 .setNegativeButton("取消", null)
                 .show()
             return
@@ -465,49 +808,64 @@ class MainActivity : AppCompatActivity() {
         val today = ConfigManager.todayStr()
         val mState = if (cfg.lastMorningSuccessDate == today) "已打" else "待打"
         val eState = if (cfg.lastEveningSuccessDate == today) "已打" else "待打"
-        var summary = "今日计划：上班 ${cfg.todayMorningTargetTime} ($mState)  |  下班 ${cfg.todayEveningTargetTime} ($eState)"
+        var summary = if (cfg.clockInMode == "location") {
+            val (ms, me) = LocationFenceHelper.calcLocationWindow("morning", cfg.morningTime)
+            val (es, ee) = LocationFenceHelper.calcLocationWindow("evening", cfg.eveningTime)
+            "今日围栏：上班 $ms-$me ($mState)  |  下班 $es-$ee ($eState)"
+        } else {
+            "今日计划：上班 ${cfg.todayMorningTargetTime} ($mState)  |  下班 ${cfg.todayEveningTargetTime} ($eState)"
+        }
         if (!cfg.enabled) summary += "\n[自动打卡守护已暂停]"
         tvStatusSummary.text = summary
 
-        // ① 基础权限汇总
+        // 1. 电池无限制
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batOk = pm.isIgnoringBatteryOptimizations(packageName)
+        tvStepBatteryStatus.text = if (batOk) "电池无限制已开" else "请进应用管理解除受限并设为无限制"
+        tvStepBatteryStatus.setTextColor(Color.parseColor(if (batOk) "#16A34A" else "#DC2626"))
+
+        // 2. 基础权限（含后台定位提示）
         val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         val ovOk = Settings.canDrawOverlays(this)
-        val locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val locOk = LocationFenceHelper.hasLocationPermission(this)
+        val bgLocOk = LocationFenceHelper.hasBackgroundLocationPermission(this)
         val missingBasic = mutableListOf<String>()
         if (!notifOk) missingBasic.add("通知")
         if (!ovOk) missingBasic.add("悬浮窗")
         if (!locOk) missingBasic.add("定位")
+        else if (!bgLocOk) missingBasic.add("后台定位")
         if (missingBasic.isEmpty()) {
             tvStepBasicStatus.text = "已全部就绪"
-            tvStepBasicStatus.setTextColor(Color.parseColor("#166534"))
+            tvStepBasicStatus.setTextColor(Color.parseColor("#16A34A"))
             btnStepBasic.text = "已就绪"
+            btnStepBasic.setBackgroundResource(R.drawable.bg_pill_green_soft)
+            btnStepBasic.setTextColor(Color.parseColor("#15803D"))
         } else {
             tvStepBasicStatus.text = "待开启：${missingBasic.joinToString("、")}"
             tvStepBasicStatus.setTextColor(Color.parseColor("#DC2626"))
             btnStepBasic.text = "去开启"
+            btnStepBasic.setBackgroundResource(R.drawable.bg_pill_blue_soft)
+            btnStepBasic.setTextColor(Color.parseColor("#1D4ED8"))
         }
 
-        // ② 电池无限制
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val batOk = pm.isIgnoringBatteryOptimizations(packageName)
-        tvStepBatteryStatus.text = if (batOk) "电池无限制已开 · 点右侧可进应用管理" else "请进应用管理解除受限并设为无限制"
-        tvStepBatteryStatus.setTextColor(Color.parseColor(if (batOk) "#166534" else "#DC2626"))
-        btnStepBattery.text = "应用管理"
-
-        // ③ 无线调试永久授权
+        // 3. 无线调试永久授权
         val secOk = WirelessAdbHelper.hasWriteSecureSettings(this)
-        tvStepSecureStatus.text = if (secOk) "已永久授权 · 打卡时自动拉起无障碍" else "未授权 · 仅需配对一次重启仍有效"
-        tvStepSecureStatus.setTextColor(Color.parseColor(if (secOk) "#166534" else "#DC2626"))
+        tvStepSecureStatus.text = if (secOk) "已永久授权 · 自动拉起无障碍" else "未授权 · 配对一次重启永久有效"
+        tvStepSecureStatus.setTextColor(Color.parseColor(if (secOk) "#16A34A" else "#DC2626"))
         btnWirelessAuth.text = if (secOk) "已授权" else "一键授权"
+        btnWirelessAuth.setBackgroundResource(if (secOk) R.drawable.bg_pill_blue_solid else R.drawable.bg_pill_blue_soft)
+        btnWirelessAuth.setTextColor(Color.parseColor(if (secOk) "#FFFFFF" else "#1D4ED8"))
 
-        // ④ Wi-Fi 状态
-        if (locOk) {
-            val ssid = ClockInExecutor.getCurrentWifiSsid(this)
-            if (ssid.isNotEmpty()) {
-                tvStepWifiStatus.text = "当前 Wi-Fi：$ssid"
-                tvStepWifiStatus.setTextColor(Color.parseColor("#166534"))
-            }
+        // 4. 位置状态预览
+        if (cfg.hasTargetLocation() && !lastCurrentLat.isNaN() && !lastCurrentLng.isNaN()) {
+            val dist = LocationFenceHelper.distanceMeters(lastCurrentLat, lastCurrentLng, cfg.targetLat, cfg.targetLng)
+            val inRange = dist <= cfg.targetRadiusMeters
+            tvStepLocationStatus.text = if (inRange) "当前距离公司 ${dist}m（范围内）" else "当前距离公司 ${dist}m（超出范围）"
+            tvStepLocationStatus.setTextColor(Color.parseColor(if (inRange) "#16A34A" else "#DC2626"))
+        } else if (cfg.hasTargetLocation()) {
+            tvStepLocationStatus.text = "已设打卡点（半径 ${cfg.targetRadiusMeters}m），点右侧测定位"
+            tvStepLocationStatus.setTextColor(Color.parseColor("#64748B"))
         }
 
         tvLogs.text = cm.getLogsText()

@@ -410,9 +410,23 @@ class ClockInAccessibilityService : AccessibilityService() {
                 r.centerY() in 1 until hInt
         }
 
-        // 仅采集当前屏幕可见区域内的图标文字（排除 OriginOS 桌面树里缓存的相邻页离屏节点）
-        fun collectVisiblePageFingerprint(): String {
-            val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return ""
+        fun getAllRoots(): List<AccessibilityNodeInfo> {
+            val roots = mutableListOf<AccessibilityNodeInfo>()
+            try {
+                rootInActiveWindow?.let { roots.add(it) }
+            } catch (_: Exception) {}
+            try {
+                windows?.forEach { win ->
+                    val r = win.root
+                    if (r != null && roots.none { it == r }) roots.add(r)
+                }
+            } catch (_: Exception) {}
+            return roots
+        }
+
+        // 仅采集当前屏幕可见区域内的图标文字（多窗口兜底，排除 OriginOS 离屏缓存节点）
+        fun collectVisiblePageFingerprint(): Pair<String, Int> {
+            val roots = getAllRoots()
             val labels = mutableListOf<String>()
             val r = Rect()
             fun dfs(n: AccessibilityNodeInfo?) {
@@ -420,26 +434,42 @@ class ClockInAccessibilityService : AccessibilityService() {
                 val t = n.text?.toString()?.trim()
                 if (!t.isNullOrEmpty()) {
                     n.getBoundsInScreen(r)
-                    // 排除底部常驻 Dock 栏（Y > 85%）和顶部状态栏（Y < 8%），只比对桌面主网格图标
                     if (isOnScreen(r) && r.centerY() in (hInt * 0.08f).toInt()..(hInt * 0.85f).toInt()) {
                         labels.add("$t@${r.centerX() / 100},${r.centerY() / 100}")
                     }
                 }
                 for (i in 0 until n.childCount) dfs(n.getChild(i))
             }
-            dfs(root)
-            return labels.joinToString("|")
+            for (root in roots) {
+                dfs(root)
+                if (labels.isNotEmpty()) break
+            }
+            return labels.joinToString("|") to labels.size
         }
 
         fun searchCurrentPage(): AccessibilityNodeInfo? {
-            for (p in patterns) {
-                val hits = findNodesContaining(p)
-                for (n in hits) {
+            val roots = getAllRoots()
+            var found: AccessibilityNodeInfo? = null
+            fun dfs(node: AccessibilityNodeInfo?, query: String) {
+                if (node == null || found != null) return
+                val t = node.text?.toString() ?: ""
+                val d = node.contentDescription?.toString() ?: ""
+                if (t.contains(query, ignoreCase = true) || d.contains(query, ignoreCase = true)) {
                     val r = Rect()
-                    n.getBoundsInScreen(r)
+                    node.getBoundsInScreen(r)
                     if (isOnScreen(r)) {
+                        found = node
+                        return
+                    }
+                }
+                for (i in 0 until node.childCount) dfs(node.getChild(i), query)
+            }
+            for (p in patterns) {
+                for (root in roots) {
+                    dfs(root, p)
+                    if (found != null) {
                         matchedText = p
-                        return n
+                        return found
                     }
                 }
             }
@@ -447,17 +477,29 @@ class ClockInAccessibilityService : AccessibilityService() {
         }
 
         targetNode = searchCurrentPage()
-        var prevFp = collectVisiblePageFingerprint()
+        var (prevFp, page0Count) = collectVisiblePageFingerprint()
+        cm.appendLog("INFO", "桌面初始页可见标签数: $page0Count")
 
-        // 向右逐页查找（最多翻 8 页，不再往左滑进负一屏）；仅当连续两页可见主网格图标完全一致才判定到底
+        // 向右逐页查找（最多翻 8 页）；真实校验 swipePoints 返回值，防止手势被拒空跑 8 次
+        var consecutiveSwipeReject = 0
         for (page in 0 until 8) {
             if (targetNode != null) break
             cm.appendLog("INFO", "桌面第 ${page + 1} 次向右翻页查找 (手势 ${swipeDurationMs}ms / 等待 ${cfg.swipeIntervalSec}s)")
-            swipePoints(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, swipeDurationMs)
+            val swiped = swipePoints(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, swipeDurationMs)
+            if (!swiped) {
+                consecutiveSwipeReject++
+                cm.appendLog("WARN", "第 ${page + 1} 次桌面翻页手势被系统拒绝 (dispatchGesture=false)")
+                if (consecutiveSwipeReject >= 2) {
+                    return false to "桌面翻页手势被系统拦截，请进「应用管理」重新确认已开启「允许受限设置」并重试"
+                }
+                delay(400)
+                continue
+            }
+            consecutiveSwipeReject = 0
             delay(swipeWaitMs)
             targetNode = searchCurrentPage()
             if (targetNode != null) break
-            val curFp = collectVisiblePageFingerprint()
+            val (curFp, _) = collectVisiblePageFingerprint()
             if (curFp.isNotEmpty() && curFp == prevFp) {
                 cm.appendLog("INFO", "已到达桌面最末页（当前屏可见图标无变化），停止翻页")
                 break
