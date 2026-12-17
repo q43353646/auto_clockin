@@ -68,7 +68,7 @@ object AlarmScheduler {
         am.cancel(pi)
     }
 
-    fun scheduleAll(context: Context) {
+    fun scheduleAll(context: Context, autoStartActiveWatch: Boolean = true) {
         val cm = ConfigManager(context)
         val cfg = ensureTodayTargets(cm)
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -89,7 +89,7 @@ object AlarmScheduler {
 
             // 若当前已处于某一有效 1 小时监听窗内且今日该侧未打卡，立即启动围栏监听
             val today = ConfigManager.todayStr()
-            if (cfg.hasTargetLocation()) {
+            if (autoStartActiveWatch && cfg.hasTargetLocation()) {
                 when {
                     LocationFenceHelper.isNowInWindow("morning", cfg.morningTime) && cfg.lastMorningSuccessDate != today -> {
                         LocationWatchService.start(context, "morning")

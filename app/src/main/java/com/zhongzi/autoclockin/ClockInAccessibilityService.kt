@@ -1,6 +1,7 @@
 package com.zhongzi.autoclockin
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
 import android.content.Context
@@ -23,7 +24,11 @@ class ClockInAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        ConfigManager(this).appendLog("INFO", "无障碍服务已连接")
+        val caps = serviceInfo?.capabilities ?: 0
+        val canRead = (caps and AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT) != 0
+        val canGesture = (caps and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
+        val canKeys = (caps and AccessibilityServiceInfo.CAPABILITY_CAN_REQUEST_FILTER_KEY_EVENTS) != 0
+        ConfigManager(this).appendLog("INFO", "无障碍服务已连接 (读屏=$canRead 手势=$canGesture 音量键=$canKeys)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}

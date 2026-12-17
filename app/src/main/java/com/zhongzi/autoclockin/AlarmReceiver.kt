@@ -28,7 +28,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 acquireShortWakeLock(appCtx, "location_watch_alarm")
                 cm.appendLog("INFO", "收到围栏监听闹钟广播 ($mode)，正在启动位置监听服务")
                 KeepAliveService.start(appCtx)
-                AlarmScheduler.scheduleAll(appCtx)
+                AlarmScheduler.scheduleAll(appCtx, autoStartActiveWatch = false)
                 LocationWatchService.start(appCtx, mode)
             }
         }

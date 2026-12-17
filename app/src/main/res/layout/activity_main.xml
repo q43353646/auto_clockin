@@ -79,7 +79,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="v2.4.2 · 定时解耦与实时定位修复版"
+                            android:text="v2.4.3 · 围栏防自杀与受限强解锁版"
                             android:textColor="#EAF2FF"
                             android:textSize="12sp" />
                     </LinearLayout>

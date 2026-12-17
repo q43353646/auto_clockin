@@ -48,8 +48,10 @@ class LocationWatchService : Service() {
 
         startForegroundSafely(buildNotification("围栏监听中：${label}打卡", "监听窗口 $winStart-$winEnd · 到达 ${cfg.targetRadiusMeters}m 内自动打卡"))
 
-        watchJob?.cancel()
-        watchJob = scope.launch {
+        val prevJob = watchJob
+        var myJob: Job? = null
+        myJob = scope.launch {
+            prevJob?.cancel()
             try {
                 if (!cfg.enabled || cfg.clockInMode != "location") {
                     stopWatchingAndSelf()
@@ -115,9 +117,12 @@ class LocationWatchService : Service() {
                     cm.appendLog("INFO", "${label}围栏监听窗口 ($winStart-$winEnd) 已结束，自动停止定位以节省电量")
                 }
             } finally {
-                stopWatchingAndSelf()
+                if (watchJob === myJob) {
+                    stopWatchingAndSelf()
+                }
             }
         }
+        watchJob = myJob
 
         return START_NOT_STICKY
     }

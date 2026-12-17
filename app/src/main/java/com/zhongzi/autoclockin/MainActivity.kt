@@ -607,9 +607,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun startWirelessPairingGuide() {
         if (WirelessAdbHelper.hasWriteSecureSettings(this)) {
-            WirelessAdbHelper.ensureAccessibilityEnabled(this, forceToggle = true)
-            Toast.makeText(this, "已拥有永久自拉起权限，打卡时会自动拉起无障碍", Toast.LENGTH_LONG).show()
-            window.decorView.postDelayed({ refreshStatus() }, 800)
+            AlertDialog.Builder(this)
+                .setTitle("无线调试授权与受限解锁")
+                .setMessage(
+                    "已拥有永久自拉起权限。若覆盖更新 APK 后遇到「无法滑动 / 可见标签=0 / 音量键失效」，说明 Android 15 重新锁住了受限设置。
+
+" +
+                        "打开「开发者选项 → 无线调试」开关后，点下方「解除受限设置」即可通过无线 ADB 强制解锁。"
+                )
+                .setPositiveButton("直连解除受限设置") { _, _ ->
+                    Toast.makeText(this, "正在连接无线调试并解除受限设置（请确认无线调试已开启）...", Toast.LENGTH_LONG).show()
+                    WirelessAdbHelper.quickUnlockRestrictedAsync(this) { ok, msg ->
+                        runOnUiThread {
+                            refreshStatus()
+                            AlertDialog.Builder(this)
+                                .setTitle(if (ok) "受限设置已解除" else "解除受限提示")
+                                .setMessage(msg)
+                                .setPositiveButton("确定", null)
+                                .show()
+                        }
+                    }
+                }
+                .setNeutralButton("重新配对授权") { _, _ ->
+                    WirelessPairingService.start(this)
+                    openDeveloperOptions()
+                }
+                .setNegativeButton("仅重拉无障碍") { _, _ ->
+                    WirelessAdbHelper.ensureAccessibilityEnabled(this, forceToggle = true)
+                    window.decorView.postDelayed({ refreshStatus() }, 800)
+                }
+                .show()
             return
         }
         if (!WirelessAdbHelper.isWirelessAdbSupported()) {
