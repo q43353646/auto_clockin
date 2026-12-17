@@ -610,9 +610,7 @@ class MainActivity : AppCompatActivity() {
             AlertDialog.Builder(this)
                 .setTitle("无线调试授权与受限解锁")
                 .setMessage(
-                    "已拥有永久自拉起权限。若覆盖更新 APK 后遇到「无法滑动 / 可见标签=0 / 音量键失效」，说明 Android 15 重新锁住了受限设置。
-
-" +
+                    "已拥有永久自拉起权限。若覆盖更新 APK 后遇到「无法滑动 / 可见标签=0 / 音量键失效」，说明 Android 15 重新锁住了受限设置。\n\n" +
                         "打开「开发者选项 → 无线调试」开关后，点下方「解除受限设置」即可通过无线 ADB 强制解锁。"
                 )
                 .setPositiveButton("直连解除受限设置") { _, _ ->
